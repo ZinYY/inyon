@@ -3,12 +3,11 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import clsx from 'clsx'
 import {
-  ChevronLeft, Layers, Link2, MessageSquare, MoreHorizontal, PanelRight, RadioTower, RotateCw, Gauge, SquareTerminal, Trash2, Copy, ExternalLink, Power, Pencil, History,
+  ChevronLeft, Layers, Link2, MessageSquare, MoreHorizontal, PanelRight, RadioTower, RotateCw, Gauge, SquareTerminal, Trash2, ExternalLink, Power, Pencil, History,
 } from 'lucide-react'
 import { isBusy } from '@inyon/protocol'
 import type { SessionModel } from './useSession.ts'
 import { RenameSheet } from './RenameSheet.tsx'
-import { openActionSheet } from '../menus.tsx'
 import { ConversationsSheet } from './ConversationsSheet.tsx'
 import { contextOf, UsageSummary, useTick } from './Usage.tsx'
 import { AgentLogo } from '../../lib/skin.tsx'
@@ -197,11 +196,8 @@ export function SessionHeader({
               agent === 'opencode' && { key: 'redo', label: 'Redo last undo', icon: <RotateCw className="size-4" />, onSelect: actions.redo },
               agent === 'opencode' && { key: 'share', label: info?.share ? 'Stop sharing' : 'Share link…', icon: <Link2 className="size-4" />, onSelect: () => actions.share(!info?.share) },
               switchable && { key: 'conversations', label: 'Past conversations…', icon: <History className="size-4" />, onSelect: () => setConvos(true) },
-              { key: 'rename', label: 'Rename…', icon: <Pencil className="size-4" />, onSelect: () => setRenaming(true) },
-              ref && { key: 'rename-session', label: 'Rename tmux session…', icon: <Pencil className="size-4" />, onSelect: () => openActionSheet({ kind: 'tmux-session', r: ref }) },
-              { key: 'copy', label: 'Copy session ID', icon: <Copy className="size-4" />, onSelect: actions.copyId },
               def.set.clear && { key: 'clear', label: 'Clear conversation/新对话', icon: <Trash2 className="size-4" />, danger: true, onSelect: actions.clear },
-            ].filter((it: any) => it && (!s.screen?.prompt || it.key === 'reload-chat' || it.key === 'conversations' || it.key === 'rename' || it.key === 'copy')) as any}
+            ].filter((it: any) => it && (!s.screen?.prompt || it.key === 'reload-chat' || it.key === 'conversations')) as any}
             trigger={({ toggle, ref: r }) => (
               <button ref={r} type="button" onClick={toggle} aria-label="More" className="flex size-8 shrink-0 items-center justify-center rounded-full text-fg-2 hover:bg-hover">
                 <MoreHorizontal className="size-4" />
