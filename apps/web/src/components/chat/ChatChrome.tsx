@@ -4,7 +4,7 @@ import { ArrowUp } from 'lucide-react'
 
 /** Shared presentation for native and saved-session chats. Transport stays outside. */
 export function ConversationColumn({ className, ...props }: ComponentProps<'div'>) {
-  return <div {...props} className={clsx('min-w-0 w-full px-4 pt-5 pb-6 sm:px-6', className)} />
+  return <div {...props} className={clsx('min-w-0 w-full px-6 pt-5 pb-6 sm:px-10', className)} />
 }
 
 export function ComposerDock({ children }: { children: ReactNode }) {

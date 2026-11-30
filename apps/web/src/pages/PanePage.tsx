@@ -29,7 +29,7 @@ const DevinPaneChat = lazy(() => import('./Devin.tsx').then((m) => ({ default: m
 
 // the chat column's shape, whether the chat or the terminal is what opens
 const Loading = ({ machine }: { machine?: string }) => (
-  <div className="min-w-0 w-full flex-1 px-4 pt-5 sm:px-6">
+  <div className="min-w-0 w-full flex-1 px-6 pt-5 sm:px-10">
     <Waiting shape="lines" count={4} label={machine ? `Opening the session on ${machine}` : 'Opening the session'} />
   </div>
 )
