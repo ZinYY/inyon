@@ -190,7 +190,7 @@ export function UsageSummary({ status, info, agentInfo, integration }: { status?
 }
 
 /** Context window, plan limits, cost, time and session details. */
-export function UsagePanel({ status, info, onCompact, host, agent, agentInfo, pane }: { status?: AgentStatus; info?: ChatInfo; onCompact?: () => void; host?: HostState; agent?: AgentKind; agentInfo?: AgentPaneInfo; pane?: string }) {
+export function UsagePanel({ status, info, onCompact, host, agent, agentInfo, pane, children }: { status?: AgentStatus; info?: ChatInfo; onCompact?: () => void; host?: HostState; agent?: AgentKind; agentInfo?: AgentPaneInfo; pane?: string; children?: React.ReactNode }) {
   useTick()
   const ctx = contextOf(status, info)
   const stats = info?.stats
@@ -203,9 +203,6 @@ export function UsagePanel({ status, info, onCompact, host, agent, agentInfo, pa
   const integration = agent === 'antigravity' ? host?.agyIntegration : host?.integration
   return (
     <div className="space-y-4">
-      {(agent === 'claude' || agent === 'antigravity') && host && integration && integration !== 'installed' && integration !== 'unknown' && <IntegrationNote host={host} agent={agent} />}
-      {agentInfo?.statusStopped && host && pane && <StoppedNote host={host.config.id} pane={pane} />}
-      <AgyUsageNote status={status} agent={agent} integration={integration} />
       <section className="rounded-3xl border border-line bg-elev shadow-card p-3.5">
         <div className="flex items-baseline gap-2">
           <Gauge className="size-4 translate-y-0.5 text-fg-3" />
@@ -248,6 +245,11 @@ export function UsagePanel({ status, info, onCompact, host, agent, agentInfo, pa
           <RateRow label="Weekly" w={status?.sevenDay} agent={agent} />
         </section>
       )}
+
+      {(agent === 'claude' || agent === 'antigravity') && host && integration && integration !== 'installed' && integration !== 'unknown' && <IntegrationNote host={host} agent={agent} />}
+      {agentInfo?.statusStopped && host && pane && <StoppedNote host={host.config.id} pane={pane} />}
+      <AgyUsageNote status={status} agent={agent} integration={integration} />
+      {children}
 
       <div className="grid grid-cols-2 gap-2">
         {showsCost(agent) && <Stat icon={<Coins className="size-3.5" />} label="Session cost" value={money(cost)} sub={status?.apiDurationMs ? `API time ${duration(status.apiDurationMs)}` : undefined} />}

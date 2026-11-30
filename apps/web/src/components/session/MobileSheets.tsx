@@ -32,6 +32,7 @@ export function ControlsSheet({ s, open, onClose }: { s: SessionModel; open: boo
   return (
     <>
       <Sheet open={open} onClose={onClose} title={def.name} icon={<AgentLogo kind={agent} size={24} />}>
+        <UsagePanel status={status} info={info} host={s.ref?.host} agent={agent} agentInfo={s.ref?.pane.agent} pane={s.ref?.pane.id} onCompact={def.set.compact ? actions.compact : undefined}>
         <div className="space-y-5">
           {asking && (
             <div className="rounded-2xl border border-warn/35 bg-warn-soft/50 px-3.5 py-2.5 text-[13px] text-fg-2">
@@ -153,8 +154,8 @@ export function ControlsSheet({ s, open, onClose }: { s: SessionModel; open: boo
           </div>
           </div>
           )}
-          <UsagePanel status={status} info={info} host={s.ref?.host} agent={agent} agentInfo={s.ref?.pane.agent} pane={s.ref?.pane.id} onCompact={def.set.compact ? actions.compact : undefined} />
         </div>
+        </UsagePanel>
       </Sheet>
       <GoalSheet key={String(goalOpen)} s={s} open={goalOpen} onClose={() => setGoalOpen(false)} />
       {agent === 'opencode' && s.ref && (
