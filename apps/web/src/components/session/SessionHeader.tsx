@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import clsx from 'clsx'
 import {
-  ChevronLeft, Layers, Link2, MessageSquare, MoreHorizontal, PanelRight, RadioTower, RotateCcw, RotateCw, Shrink, Gauge, SquareTerminal, Trash2, Copy, ExternalLink, Power, Pencil, LogOut, Shield, CircleX, History, GitFork,
+  ChevronLeft, Layers, Link2, MessageSquare, MoreHorizontal, PanelRight, RadioTower, RotateCw, Shrink, Gauge, SquareTerminal, Trash2, Copy, ExternalLink, Power, Pencil, History, GitFork,
 } from 'lucide-react'
 import { isBusy } from '@inyon/protocol'
 import type { SessionModel } from './useSession.ts'
@@ -190,23 +190,12 @@ export function SessionHeader({
           </span>
         )}
         {agent && def && (
-          // phones get the same actions in the session controls sheet
-          <span className="md:hidden">
-            <IconButton label="More" onClick={() => openSheet('controls')}>
-              <MoreHorizontal className="size-[17px]" />
-            </IconButton>
-          </span>
-        )}
-        {agent && def && (
           <Menu
             align="end"
-            width={240}
+            width={280}
             items={[
-              { key: 'controls', label: 'Session controls…', icon: <Shield className="size-4" />, onSelect: () => openSheet('controls') },
               def.chat && { key: 'reload-chat', label: 'Reload full chat', hint: 'Read the original records again', icon: <RotateCw className="size-4" />, onSelect: actions.reloadChat },
-              def.set.rc && !info?.rc && { key: 'rc', label: 'Turn on Remote Control', icon: <RadioTower className="size-4" />, onSelect: () => actions.rc(true) },
               def.set.compact && { key: 'compact', label: 'Compact context', icon: <Shrink className="size-4" />, onSelect: actions.compact },
-              (agent === 'claude' || agent === 'antigravity' || agent === 'codex' || agent === 'opencode') && { key: 'rewind', label: agent === 'opencode' ? 'Undo last message…' : 'Rewind…', icon: <RotateCcw className="size-4" />, onSelect: actions.rewind },
               agent === 'opencode' && { key: 'redo', label: 'Redo last undo', icon: <RotateCw className="size-4" />, onSelect: actions.redo },
               agent === 'opencode' && { key: 'share', label: info?.share ? 'Stop sharing' : 'Share link…', icon: <Link2 className="size-4" />, onSelect: () => actions.share(!info?.share) },
               switchable && { key: 'conversations', label: 'Past conversations…', icon: <History className="size-4" />, onSelect: () => setConvos(true) },
@@ -214,12 +203,10 @@ export function SessionHeader({
               { key: 'rename', label: 'Rename…', icon: <Pencil className="size-4" />, onSelect: () => setRenaming(true) },
               ref && { key: 'rename-session', label: 'Rename tmux session…', icon: <Pencil className="size-4" />, onSelect: () => openActionSheet({ kind: 'tmux-session', r: ref }) },
               { key: 'copy', label: 'Copy session ID', icon: <Copy className="size-4" />, onSelect: actions.copyId },
-              def.set.clear && { key: 'clear', label: 'Clear conversation', icon: <Trash2 className="size-4" />, danger: true, onSelect: actions.clear },
-              { key: 'exit', label: 'Exit to shell', icon: <LogOut className="size-4" />, onSelect: actions.exit },
-              { key: 'end', label: 'End session…', icon: <CircleX className="size-4" />, danger: true, onSelect: () => actions.end(() => nav('/')) },
-            ].filter((it: any) => it && (!s.screen?.prompt || it.key === 'reload-chat' || it.key === 'conversations' || it.key === 'rename' || it.key === 'copy' || it.key === 'end')) as any}
+              def.set.clear && { key: 'clear', label: 'Clear conversation/新对话', icon: <Trash2 className="size-4" />, danger: true, onSelect: actions.clear },
+            ].filter((it: any) => it && (!s.screen?.prompt || it.key === 'reload-chat' || it.key === 'conversations' || it.key === 'rename' || it.key === 'copy')) as any}
             trigger={({ toggle, ref: r }) => (
-              <button ref={r} type="button" onClick={toggle} aria-label="More" className="hidden size-8 shrink-0 items-center justify-center rounded-full text-fg-2 hover:bg-hover md:flex">
+              <button ref={r} type="button" onClick={toggle} aria-label="More" className="flex size-8 shrink-0 items-center justify-center rounded-full text-fg-2 hover:bg-hover">
                 <MoreHorizontal className="size-4" />
               </button>
             )}
