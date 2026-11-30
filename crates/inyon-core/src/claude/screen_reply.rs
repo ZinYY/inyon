@@ -85,6 +85,11 @@ pub(super) fn continued_screen_reply(captured: &[String], kind: AgentKind, pane_
     let mut cur_at = first;
     for (i, row) in rows.iter().map(String::as_str).chain(std::iter::once("")).enumerate() {
         if !row.is_empty() {
+            // agy's compact tool rows can immediately follow a wrapped, multiline user
+            // prompt (or prose). They still start a boundary even without a blank row.
+            if kind == AgentKind::Antigravity && re!(r"^\s*[▸○●] ").is_match(row) && !cur.is_empty() {
+                blocks.push((classify(kind, cur[0], blocks.last().map(|b| b.0)), std::mem::take(&mut cur)));
+            }
             if cur.is_empty() {
                 cur_at = first + i;
             }
@@ -254,8 +259,9 @@ fn classify(kind: AgentKind, first: &str, before: Option<Block>) -> Block {
         // Antigravity marks only what it ran; its text has no mark
         (AgentKind::Antigravity, Some(_)) => Block::Other,
         (AgentKind::Antigravity, None) => {
-            // "▸ Thought for 7s", folded
-            if re!(r"^\s*[⎿└]").is_match(first) || re!(r"^\s*▸ ").is_match(first) {
+            // Old builds fold thoughts with ▸; current builds use ○ for thoughts and
+            // running tools, ● for completed tools. These rows are not assistant prose.
+            if re!(r"^\s*[⎿└]").is_match(first) || re!(r"^\s*[▸○●] ").is_match(first) {
                 Block::Other
             } else {
                 Block::Text

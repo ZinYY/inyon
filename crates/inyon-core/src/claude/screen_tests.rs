@@ -598,6 +598,21 @@ mod other_agents {
 mod antigravity_cli {
     use super::*;
 
+    #[test]
+    fn auto_footer_identifies_model_before_the_first_message() {
+        for effort in ["low", "high", "xhigh", "max", "ultra"] {
+            for hint in ["? for shortcuts", "esc to cancel"] {
+                let rows = screen(&format!("────────────────────\n>\n────────────────────\n{hint}    auto · Gemini 4 Neon · {effort} · 1 task(s) · /tasks\n\n"));
+                let s = agy(&rows);
+                assert_eq!(s.model.as_deref(), Some("Gemini 4 Neon"));
+                assert_eq!(s.effort.as_deref(), Some(effort));
+                assert_eq!(s.mode.as_deref(), Some("auto"));
+                assert_eq!(s.input_visible, Some(true));
+                assert_eq!(s.draft, None);
+            }
+        }
+    }
+
     fn cap(name: &str) -> Vec<String> {
         screen_fixture("antigravity", name)
     }

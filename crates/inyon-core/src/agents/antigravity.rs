@@ -42,7 +42,8 @@ pub fn map_agy_tool(name: &str, raw: &Map<String, Value>) -> ToolCall {
     let call = |name: &str, input: Value| ToolCall { name: name.into(), input };
     match name {
         "run_command" => call("Bash", obj([("command", get("CommandLine")), ("description", description), ("cwd", get("Cwd"))])),
-        "view_file" => call("Read", obj([("file_path", first(&["AbsolutePath", "TargetFile"]))])),
+        "view_file" | "read_file" => call("Read", obj([("file_path", first(&["Path", "AbsolutePath", "TargetFile"]))])),
+        "manage_task" if get("Action").as_ref().and_then(Value::as_str) == Some("status") => call("TaskOutput", obj([("task_id", get("TaskId"))])),
         "write_to_file" => call("Write", obj([("file_path", get("TargetFile")), ("content", get("CodeContent").filter(Value::is_string))])),
         "replace_file_content" => call(
             "Edit",
@@ -121,7 +122,7 @@ struct ResultText {
 fn result_text(content: &str) -> ResultText {
     let text = re!(r"^(?:(?:Created|Completed) At: [^\n]*\n)+\n?").replace(content, "").jtrim_end().to_owned();
     let code = re!(r"exited with code (-?\d+)").captures(&text).map(|c| c[1].to_owned());
-    let out = re!(r"\nOutput:\n([\s\S]*)$").captures(&text).or_else(|| re!(r"^Output:\n([\s\S]*)$").captures(&text));
+    let out = re!(r"(?:^|\n)(?:Output|Command output):\n([\s\S]*)$").captures(&text);
     ResultText {
         stdout: out.map(|o| o[1].replace("\r\n", "\n").jtrim_end().to_owned()),
         error: code.is_some_and(|c| c != "0") || re!(r"^(error|failed)\b", "i").is_match(&text),

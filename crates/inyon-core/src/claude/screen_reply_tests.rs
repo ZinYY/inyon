@@ -168,6 +168,22 @@ fn a_folded_thought_isnt_part_of_antigravitys_reply() {
 }
 
 #[test]
+fn antigravity_compact_tools_and_thoughts_never_become_live_prose() {
+    for marker in ["○", "●", "▸"] {
+        for body in ["Thought for 2s (Checking a walking route)", "Running (cat waterfront.txt) (ctrl+o to expand)", "Ran 2 commands (cat waterfront.txt ×2)"] {
+            let head = format!("────────────────────\n> Plan an afternoon walk\n\n  I prefer the waterfront.\n{marker} {body}\n");
+            let footer = "\n⣷  Generating...\n────────────────────\n>\n────────────────────\n? for shortcuts    auto · Gemini 4 Neon · high";
+            let frame = screen(&format!("{head}{footer}"));
+            assert_eq!(screen_reply(&frame, AgentKind::Antigravity, Some(100)), None);
+            let frame = screen(&format!("{head}\n  Start at the waterfront and walk toward the park.\n{footer}"));
+            let reply = screen_reply(&frame, AgentKind::Antigravity, Some(100)).unwrap();
+            assert!(reply.whole);
+            assert_eq!(reply.text.trim(), "Start at the waterfront and walk toward the park.");
+        }
+    }
+}
+
+#[test]
 fn the_end_of_a_prompt_left_at_the_top_isnt_carried_on() {
     let before = "The story of coffee begins in the ancient coffee forests of the Ethiopian plateau, where a goat herder named Kaldi noticed.";
     let now = "bulleted list of coffee drinks.\n\nforests of the Ethiopian plateau, where a goat herder named Kaldi noticed. Legend says more.";

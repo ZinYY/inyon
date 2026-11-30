@@ -17,6 +17,28 @@ fn args(v: Value) -> Map<String, Value> {
 mod antigravity_doc {
     use super::*;
 
+    #[test]
+    fn current_tools_keep_structured_calls_and_command_stdout() {
+        let mut doc = AntigravityDoc::new();
+        doc.apply(&json!({"step_index": 0, "type": "PLANNER_RESPONSE", "tool_calls": [
+            {"name": "read_file", "args": {"Path": "\"/tmp/waterfront.txt\""}},
+            {"name": "run_command", "args": {"CommandLine": "\"printf waterfront\""}},
+            {"name": "manage_task", "args": {"Action": "\"status\"", "TaskId": "\"walk/task-1\""}}
+        ]}));
+        for (idx, content) in [(1, "Take a waterfront walk"), (2, "Created At: x\nCompleted At: y\nCreated At: x\nCompleted At: y\nCommand exited with code 0.\n\nCommand output:\nwaterfront\r\n"), (3, "Task completed")] {
+            doc.apply(&json!({"step_index": idx, "type": "GENERIC", "content": content}));
+        }
+        let items = doc.items(&mut new_meta());
+        assert_eq!(kinds(&items), ["assistant", "assistant", "assistant", "tool_result", "tool_result", "tool_result"]);
+        assert_match(&items[0], json!({"block": {"type": "tool_use", "name": "Read", "input": {"file_path": "/tmp/waterfront.txt"}}}));
+        assert_match(&items[2], json!({"block": {"type": "tool_use", "name": "TaskOutput", "input": {"task_id": "walk/task-1"}}}));
+        assert_match(&items[3], json!({"toolUseId": "s0:0", "text": "Take a waterfront walk"}));
+        assert_match(&items[4], json!({"toolUseId": "s0:1", "meta": {"stdout": "waterfront"}}));
+        assert_match(&items[5], json!({"toolUseId": "s0:2", "text": "Task completed"}));
+        // Replaying a rewritten step cannot duplicate tools or results.
+        assert_eq!(items, doc.items(&mut new_meta()));
+    }
+
     /// Rows shaped like agy 1.3.3's transcript.jsonl (argument values are JSON-encoded strings)
     fn rows() -> Vec<Value> {
         vec![

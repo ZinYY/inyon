@@ -927,7 +927,7 @@ macro_rules! AGY_SPINNER {
 }
 macro_rules! AGY_MODE {
     () => {
-        re!(r"(?:^|\s{2,})(accept-edits|plan)\s+·\s")
+        re!(r"(?:^|\s{2,})(accept-edits|plan|auto)\s+·\s")
     };
 }
 macro_rules! AGY_NAV {
@@ -937,7 +937,7 @@ macro_rules! AGY_NAV {
 }
 macro_rules! AGY_FOOTER {
     () => {
-        re!(r"(?:^|\s{2,})(?:(?:accept-edits|plan) · )?([^\s·]+(?: [^\s·]+)*) · (low|medium|high|xhigh|max)(?: · [^·]+)*?\s*$")
+        re!(r"(?:^|\s{2,})(?:(?:accept-edits|plan|auto) · )?([^\s·]+(?: [^\s·]+)*) · (minimal|low|medium|high|xhigh|max|ultra)(?: · [^·]+)*?\s*$")
     };
 }
 macro_rules! AGY_ITEM {
