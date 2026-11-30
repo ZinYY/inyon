@@ -1,9 +1,9 @@
 import { SessionHeaderBar, SessionHeading } from '../chat/ChatChrome.tsx'
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import clsx from 'clsx'
 import {
-  ChevronLeft, Layers, Link2, MessageSquare, MoreHorizontal, PanelRight, RadioTower, RotateCw, Shrink, Gauge, SquareTerminal, Trash2, Copy, ExternalLink, Power, Pencil, History, GitFork,
+  ChevronLeft, Layers, Link2, MessageSquare, MoreHorizontal, PanelRight, RadioTower, RotateCw, Gauge, SquareTerminal, Trash2, Copy, ExternalLink, Power, Pencil, History,
 } from 'lucide-react'
 import { isBusy } from '@inyon/protocol'
 import type { SessionModel } from './useSession.ts'
@@ -13,7 +13,7 @@ import { ConversationsSheet } from './ConversationsSheet.tsx'
 import { contextOf, UsageSummary, useTick } from './Usage.tsx'
 import { AgentLogo } from '../../lib/skin.tsx'
 import { liveWindow, openLink, shortPath, tokens } from '../../lib/format.ts'
-import { paneHref, paneTitle, terminalName } from '../../lib/overview.ts'
+import { paneTitle, terminalName } from '../../lib/overview.ts'
 import { IconButton, Menu, Segmented } from '../ui/primitives.tsx'
 import { StateDot, StatePill, shownState } from '../ui/status.tsx'
 
@@ -80,7 +80,6 @@ export function SessionHeader({
   togglePanel: () => void
   openSheet: (which: 'controls' | 'activity') => void
 }) {
-  const nav = useNavigate()
   useTick(15_000)
   const { ref, def, info, agent, actions } = s
   const [renaming, setRenaming] = useState(false)
@@ -195,11 +194,9 @@ export function SessionHeader({
             width={280}
             items={[
               def.chat && { key: 'reload-chat', label: 'Reload full chat', hint: 'Read the original records again', icon: <RotateCw className="size-4" />, onSelect: actions.reloadChat },
-              def.set.compact && { key: 'compact', label: 'Compact context', icon: <Shrink className="size-4" />, onSelect: actions.compact },
               agent === 'opencode' && { key: 'redo', label: 'Redo last undo', icon: <RotateCw className="size-4" />, onSelect: actions.redo },
               agent === 'opencode' && { key: 'share', label: info?.share ? 'Stop sharing' : 'Share link…', icon: <Link2 className="size-4" />, onSelect: () => actions.share(!info?.share) },
               switchable && { key: 'conversations', label: 'Past conversations…', icon: <History className="size-4" />, onSelect: () => setConvos(true) },
-              actions.canFork && ref && { key: 'fork', label: 'Fork conversation', icon: <GitFork className="size-4" />, onSelect: () => actions.fork((p) => nav(paneHref(ref.host.config.id, p))) },
               { key: 'rename', label: 'Rename…', icon: <Pencil className="size-4" />, onSelect: () => setRenaming(true) },
               ref && { key: 'rename-session', label: 'Rename tmux session…', icon: <Pencil className="size-4" />, onSelect: () => openActionSheet({ kind: 'tmux-session', r: ref }) },
               { key: 'copy', label: 'Copy session ID', icon: <Copy className="size-4" />, onSelect: actions.copyId },
