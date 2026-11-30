@@ -259,16 +259,17 @@ impl AntigravityDoc {
             // notices agy injects for the model (restarts, reminders) are not tool output, but one
             // may say a background task finished
             if s.at("source").str() == Some("SYSTEM") || kind == Some("SYSTEM_MESSAGE") {
-                let done = re!(r#"Task id "([^"]+)" finished with result:\s*([\s\S]*?)\s*(?:Log: \S+\s*)?<\/SYSTEM_MESSAGE>"#).captures(content);
+                let done = re!(r#"Task id "([^"]+)" (finished|was cancel(?:l)?ed) with result:\s*([\s\S]*?)\s*(?:Log: \S+\s*)?<\/SYSTEM_MESSAGE>"#).captures(content);
                 if let Some(done) = done {
                     if let Some(t) = meta.tasks.get_mut(&done[1]).filter(|t| t.status == TaskStatus::Running) {
-                        let code = re!(r"exited with code (-?\d+)").captures(&done[2]).map(|c| c[1].to_owned());
+                        let canceled = &done[2] != "finished";
+                        let code = re!(r"exited with code (-?\d+)").captures(&done[3]).map(|c| c[1].to_owned());
                         let failed = code.is_some_and(|c| !c.is_empty() && c != "0");
-                        t.status = if failed { TaskStatus::Failed } else { TaskStatus::Completed };
-                        t.summary = Some(done[2].replace('\r', "").jtrim().slice16(0, Some(400)).to_owned());
+                        t.status = if canceled { TaskStatus::Stopped } else if failed { TaskStatus::Failed } else { TaskStatus::Completed };
+                        t.summary = Some(done[3].replace('\r', "").jtrim().slice16(0, Some(400)).to_owned());
                         t.ended_at = Some(base.ts.clone());
-                        let level = if failed { NoticeLevel::Warn } else { NoticeLevel::Info };
-                        out.push(base.notice(level, "task", format!("Background shell \"{}\" {}", t.description, if failed { "failed" } else { "finished" })));
+                        let level = if failed && !canceled { NoticeLevel::Warn } else { NoticeLevel::Info };
+                        out.push(base.notice(level, "task", format!("Background shell \"{}\" {}", t.description, if canceled { "stopped" } else if failed { "failed" } else { "finished" })));
                     }
                 }
                 continue;

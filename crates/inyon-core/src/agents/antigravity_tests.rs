@@ -141,6 +141,53 @@ mod antigravity_doc {
         assert_match(items.last().unwrap(), json!({ "kind": "notice", "subtype": "task" }));
     }
 
+    #[test]
+    fn canceled_background_tasks_stop_only_after_native_confirmation_and_survive_replay() {
+        for spelling in ["canceled", "cancelled"] {
+            let mut doc = AntigravityDoc::new();
+            for n in 0..5 {
+                doc.apply(&json!({ "step_index": n * 2, "type": "PLANNER_RESPONSE", "created_at": "t0", "tool_calls": [{ "name": "run_command", "args": { "CommandLine": "\"sleep 60\"" } }] }));
+                doc.apply(&json!({ "step_index": n * 2 + 1, "type": "GENERIC", "created_at": "t1", "content": format!("Tool is running as a background task with task id: conversation/task-{n}\n") }));
+            }
+            // Asking the CLI to kill a task is not proof that it stopped.
+            doc.apply(&json!({ "step_index": 10, "type": "PLANNER_RESPONSE", "tool_calls": [{ "name": "manage_task", "args": { "Action": "\"kill\"", "TaskId": "\"conversation/task-0\"" } }] }));
+            let mut meta = new_meta();
+            doc.items(&mut meta);
+            assert_eq!(meta.tasks.values().filter(|t| t.status == TaskStatus::Running).count(), 5);
+            for n in 0..5 {
+                doc.apply(&json!({ "step_index": 11 + n, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "created_at": "t2", "content": format!("<SYSTEM_MESSAGE>\n[Message] content=Task id \"conversation/task-{n}\" was {spelling} with result:\nTool execution was canceled\nLog: file:///task-{n}.log\n</SYSTEM_MESSAGE>") }));
+            }
+            // Incremental updates and a fresh reader must agree; completed tasks cannot reappear.
+            for mut state in [meta, new_meta()] {
+                let items = doc.items(&mut state);
+                assert_eq!(state.tasks.len(), 5);
+                assert!(state.tasks.values().all(|t| t.status == TaskStatus::Stopped));
+                assert!(state.tasks.values().all(|t| t.ended_at.as_deref() == Some("t2")));
+                assert!(state.tasks.values().all(|t| t.summary.as_deref() == Some("Tool execution was canceled")));
+                assert_eq!(items.iter().filter(|item| serde_json::to_value(item).unwrap()["subtype"] == "task").count(), 5);
+                doc.items(&mut state);
+                assert!(state.tasks.values().all(|t| t.status == TaskStatus::Stopped));
+            }
+        }
+    }
+
+    #[test]
+    fn background_completion_preserves_failure_and_does_not_finish_other_tasks() {
+        let mut doc = AntigravityDoc::new();
+        for n in 0..3 {
+            doc.apply(&json!({ "step_index": n * 2, "type": "PLANNER_RESPONSE", "tool_calls": [{ "name": "run_command", "args": {} }] }));
+            doc.apply(&json!({ "step_index": n * 2 + 1, "type": "GENERIC", "content": format!("Tool is running as a background task with task id: conversation/task-{n}\n") }));
+        }
+        for (n, code) in [(0, 0), (1, 1)] {
+            doc.apply(&json!({ "step_index": 6 + n, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "created_at": "t2", "content": format!("<SYSTEM_MESSAGE>Task id \"conversation/task-{n}\" finished with result:\nCommand exited with code {code}.\n</SYSTEM_MESSAGE>") }));
+        }
+        let mut meta = new_meta();
+        doc.items(&mut meta);
+        assert_eq!(meta.tasks["conversation/task-0"].status, TaskStatus::Completed);
+        assert_eq!(meta.tasks["conversation/task-1"].status, TaskStatus::Failed);
+        assert_eq!(meta.tasks["conversation/task-2"].status, TaskStatus::Running);
+    }
+
     /// tool names map to the rows Inyon knows
     #[test]
     fn tool_names_map_to_the_rows_inyon_knows() {
