@@ -229,6 +229,7 @@ pub struct HostRuntime {
     stopped: bool,
     /// last time the agy status line was put back
     agy_healed_at: Option<u64>,
+    agy_initial: HashMap<i64, Option<AgentStatus>>,
     /// when an agent's missing hook was last added (see heal_integration)
     hooks_healed_at: Option<u64>,
     live: Option<Rc<LiveTmux>>,
@@ -284,6 +285,7 @@ impl HostRuntime {
             claude_titles: HashMap::new(),
             stopped: false,
             agy_healed_at: None,
+            agy_initial: HashMap::new(),
             hooks_healed_at: None,
             live: None,
             dirty: IndexSet::new(),
@@ -1245,6 +1247,7 @@ impl Registry {
         let mut r = rt.borrow_mut();
         r.cwd_map.retain(|pid, _| live.contains(pid));
         r.status_cache.retain(|pid, _| live.contains(pid));
+        r.agy_initial.retain(|pid, _| live.contains(pid));
         let anchors_before = r.codex_anchors.len();
         r.codex_anchors.retain(|pid, _| live.contains(pid));
         if anchors_before != r.codex_anchors.len() {
@@ -1599,6 +1602,17 @@ impl Registry {
             };
             if let Some(st) = st {
                 info.status = Some(st.status);
+            }
+            if info.status.is_none() && info.transcript_path.is_none() {
+                let cached = rt.borrow().agy_initial.get(&pid).cloned();
+                info.status = match cached {
+                    Some(status) => status,
+                    None => {
+                        let status = crate::agents::antigravity::initial_agy_status(host, proc.pid).await;
+                        rt.borrow_mut().agy_initial.insert(pid, status.clone());
+                        status
+                    }
+                };
             }
             match title.filter(|t| !t.is_empty()) {
                 Some(t) if generic => p.title = t,

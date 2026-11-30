@@ -20,6 +20,7 @@ use crate::js::json::{self, obj, s, value_string, Js};
 use crate::js::{date, js_round, JsStr};
 use crate::re;
 use crate::tmux::tmux::AgyStatusPane;
+use crate::hosts::host::{ExecOptions, Host};
 
 pub fn agy_transcript(home: &str, id: &str) -> String {
     format!("{home}/.gemini/antigravity-cli/brain/{id}/.system_generated/logs/transcript.jsonl")
@@ -341,7 +342,45 @@ fn bucket(q: Option<&Value>) -> Option<RateWindow> {
 
 /// "Gemini 3.8 Flash (High)" → "Gemini 3.8 Flash"
 pub fn agy_model_name(display: Option<&str>) -> Option<String> {
-    display.map(|d| re!(r"\s*\((?:low|medium|high|minimal|xhigh|max)\)\s*$", "i").replace(d, "").jtrim().to_owned())
+    display.map(|d| re!(r"\s*\((?:low|medium|high|minimal|xhigh|max|ultra)\)\s*$", "i").replace(d, "").jtrim().to_owned())
+}
+
+fn agy_effort(model: &str) -> Option<String> {
+    re!(r"(?i)(?:\((minimal|low|medium|high|xhigh|max|ultra)\)|-(minimal|low|medium|high|xhigh|max|ultra))$")
+        .captures(model).and_then(|m| m.get(1).or_else(|| m.get(2))).map(|m| m.as_str().to_lowercase())
+}
+
+/// Before its first turn agy may leave its native footer empty. Read only the selected
+/// model/effort, once per process; the live footer and status payload always take precedence.
+pub async fn initial_agy_status(host: &Host, pid: f64) -> Option<AgentStatus> {
+    let argv = crate::claude::actions::argv(host, pid).await?;
+    let result = host.exec(r#"python3 - <<'PY'
+import json, pathlib
+try:
+    d = json.loads((pathlib.Path.home() / '.gemini/antigravity-cli/settings.json').read_text())
+    print(json.dumps({k: d[k] for k in ('model', 'effort') if k in d}))
+except (OSError, ValueError):
+    print('{}')
+PY"#, ExecOptions::timeout(3000)).await.ok()?;
+    let settings = json::parse(&result.stdout)?;
+    initial_agy_selection(&argv, &settings)
+}
+
+fn initial_agy_selection(argv: &[String], settings: &Value) -> Option<AgentStatus> {
+    // Resumed sessions and custom settings can select a different model. Wait for
+    // native evidence in those cases instead of attributing the global default to them.
+    if argv.iter().any(|a| matches!(a.split('=').next().unwrap_or(""), "--settings" | "--resume" | "--conversation" | "-r" | "--continue" | "-c")) {
+        return None;
+    }
+    let flag = |name: &str| argv.iter().enumerate().find_map(|(i, a)| {
+        a.strip_prefix(&format!("{name}=")).map(str::to_owned)
+            .or_else(|| (a == name).then(|| argv.get(i + 1).cloned()).flatten())
+    });
+    let model = flag("--model").or_else(|| settings.get("model").and_then(Value::as_str).map(str::to_owned))?;
+    if model.trim().is_empty() { return None; }
+    let effort = flag("--effort").or_else(|| agy_effort(&model))
+        .or_else(|| settings.get("effort").and_then(Value::as_str).map(str::to_owned));
+    Some(AgentStatus { model: agy_model_name(Some(&model)), effort, ..empty_status(0.0) })
 }
 
 pub fn agy_mode(data: &Value) -> Option<String> {
@@ -396,7 +435,8 @@ pub fn agy_status(statuses: &IndexMap<String, AgyStatusPane>, integration: Optio
     let status = AgentStatus {
         model: agy_model_name(display),
         model_id: d.at("model").at("id").str().map(str::to_owned),
-        effort: string_of(d.at("model").at("effort")),
+        effort: string_of(d.at("model").at("effort")).filter(|e| !e.is_empty())
+            .or_else(|| display.and_then(agy_effort)).or_else(|| d.at("model").at("id").str().and_then(agy_effort)),
         cost_usd: finite(d.at("cost").at("total_cost_usd")),
         duration_ms: finite(d.at("cost").at("total_duration_ms")),
         version: string_of(d.at("version")),

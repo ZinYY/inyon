@@ -13,6 +13,18 @@ fn args(v: Value) -> Map<String, Value> {
     v.as_object().unwrap().clone()
 }
 
+#[test]
+fn initial_selection_uses_configuration_and_explicit_overrides_only() {
+    let select = |argv: &[&str], settings: Value| initial_agy_selection(&argv.iter().map(|a| a.to_string()).collect::<Vec<_>>(), &settings);
+    assert_match(&select(&["agy", "--mode", "auto"], json!({"model": "Gemini 4 Neon (High)"})), json!({"model": "Gemini 4 Neon", "effort": "high"}));
+    assert_match(&select(&["agy", "--model", "Gemini 4 Neon (Low)", "--effort=xhigh"], json!({"model": "other"})), json!({"model": "Gemini 4 Neon", "effort": "xhigh"}));
+    assert_match(&select(&["agy", "--model=gemini-4-neon-high"], json!({})), json!({"effort": "high"}));
+    for flag in ["--resume=example", "--continue", "-r", "--settings"] {
+        assert_eq!(select(&["agy", flag], json!({"model": "Gemini 4 Neon (High)"})), None);
+    }
+    assert_eq!(select(&["agy"], json!({})), None);
+}
+
 /// describe('AntigravityDoc')
 mod antigravity_doc {
     use super::*;
@@ -150,6 +162,13 @@ mod antigravity_doc {
 /// describe('agyStatus')
 mod agy_status_tests {
     use super::*;
+
+    #[test]
+    fn effort_survives_payloads_that_only_name_the_selected_variant() {
+        let data = json!({"model": {"id": "Gemini 4 Neon (XHigh)", "display_name": "Gemini 4 Neon (XHigh)"}});
+        let st = agy_status(&panes(1000.0, data), None, "%7", 990.0, None).unwrap();
+        assert_match(&st, json!({"model": "Gemini 4 Neon", "effort": "xhigh"}));
+    }
 
     fn panes(ts: f64, data: Value) -> IndexMap<String, AgyStatusPane> {
         IndexMap::from([("%7".to_owned(), AgyStatusPane { ts, data })])
