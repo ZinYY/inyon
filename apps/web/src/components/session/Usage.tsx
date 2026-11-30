@@ -31,9 +31,40 @@ export function contextOf(status?: AgentStatus, info?: ChatInfo) {
   const transcriptNewer = !!stats?.contextAt && (!status || stats.contextAt > status.updatedAt + 2000)
   const live = status?.contextUsed !== undefined && !transcriptNewer
   const used = live ? status!.contextUsed : stats?.contextTokens ?? (transcriptNewer ? undefined : status?.contextUsed)
-  const pct = live && status?.contextPct !== undefined ? status.contextPct : used && size ? Math.min(100, (used / size) * 100) : undefined
+  const pct = !transcriptNewer && status?.contextPct !== undefined ? status.contextPct : used !== undefined && size ? Math.min(100, (used / size) * 100) : undefined
   const compacted = !!stats?.compactedAt && stats.compactedAt === stats.contextAt ? true : status?.stale?.context === 'compacted'
-  return { size, used, pct, compacted }
+  const fromTranscript = !live && stats?.contextTokens !== undefined
+  return { size, used, pct, compacted, fromTranscript, at: fromTranscript ? stats?.contextAt : status?.updatedAt }
+}
+
+export function contextDescription(ctx: ReturnType<typeof contextOf>) {
+  if (ctx.compacted && ctx.pct === undefined) return 'Compacted · size shows after the next reply'
+  const amount = ctx.pct !== undefined ? `${Math.round(ctx.pct)}% used` : ctx.used !== undefined ? 'Window size not reported' : 'Usage not reported yet'
+  return `${amount}${ctx.fromTranscript ? ' · last recorded request' : ''}`
+}
+
+/** agy quotas are snapshots, not a promise that an expired window is now completely unused. */
+export function quotaOf(raw?: { pct: number; resetsAt?: number }, agent?: AgentKind) {
+  const w = agent === 'antigravity' ? raw : liveWindow(raw)
+  if (!w) return undefined
+  const expired = agent === 'antigravity' && !!w.resetsAt && w.resetsAt * 1000 <= Date.now()
+  return { ...w, expired, reset: 'reset' in w && !!w.reset, remaining: agent === 'antigravity' }
+}
+
+export function quotaLabel(w: NonNullable<ReturnType<typeof quotaOf>>) {
+  return w.expired ? 'Awaiting update' : `${Math.round(w.remaining ? 100 - w.pct : w.pct)}%${w.remaining ? ' remaining' : ''}`
+}
+
+function AgyUsageNote({ status, agent, integration }: { status?: AgentStatus; agent?: AgentKind; integration?: HostState['agyIntegration'] }) {
+  if (agent !== 'antigravity') return null
+  if (!status?.updatedAt) return <p className="text-[12px] leading-relaxed text-fg-3">
+    {integration === 'installed'
+      ? 'Status integration is installed, but this session has not reported usage yet. If it was already running when integration was installed, restart and resume it after its current task finishes.'
+      : 'This session has not reported native usage yet. Context tokens can still come from its conversation log; quota and window size need an agy status report.'}
+  </p>
+  return <p className="text-[12px] leading-relaxed text-fg-3" title={new Date(status.updatedAt).toLocaleString()}>
+    Last agy status · {since(status.updatedAt)} ago. Quotas are the last reported values for the selected model family.
+  </p>
 }
 
 function Stat({ icon, label, value, sub }: { icon: React.ReactNode; label: string; value: React.ReactNode; sub?: React.ReactNode }) {
@@ -49,17 +80,19 @@ function Stat({ icon, label, value, sub }: { icon: React.ReactNode; label: strin
   )
 }
 
-function RateRow({ label, w: raw }: { label: string; w?: { pct: number; resetsAt?: number } }) {
-  const w = liveWindow(raw)
-  if (!w) return null
+function RateRow({ label, w: raw, agent }: { label: string; w?: { pct: number; resetsAt?: number }; agent?: AgentKind }) {
+  const w = quotaOf(raw, agent)
+  if (!w) return agent === 'antigravity' ? <div className="flex gap-2 text-[12px] text-fg-3"><span>{label}</span><span className="ml-auto">Not reported yet</span></div> : null
   return (
     <div>
       <div className="mb-1.5 flex items-baseline gap-2 text-[13px]">
         <span className="font-medium">{label}</span>
-        <span className={clsx('tabular ml-auto font-semibold', w.pct >= 85 ? 'text-danger' : w.pct >= 60 ? 'text-warn' : 'text-fg')}>{Math.round(w.pct)}%</span>
+        <span className={clsx('tabular ml-auto font-semibold', w.expired ? 'text-fg-3' : w.pct >= 85 ? 'text-danger' : w.pct >= 60 ? 'text-warn' : 'text-fg')}>{quotaLabel(w)}</span>
       </div>
-      <Meter value={w.pct} tone="auto" />
-      {w.reset ? (
+      {!w.expired && <Meter value={w.remaining ? 100 - w.pct : w.pct} tone={w.remaining ? 'accent' : 'auto'} />}
+      {w.expired ? (
+        <div className="mt-1 text-[12px] text-fg-3">Reset time passed · waiting for agy to report the new window</div>
+      ) : w.reset ? (
         <div className="mt-1 text-[12px] text-fg-3">Reset · the new window shows after the next reply</div>
       ) : w.resetsAt ? (
         <div className="mt-1 text-[12px] text-fg-3">
@@ -109,23 +142,11 @@ export function StoppedNote({ host, pane, compact }: { host: string; pane: strin
 }
 
 /** Compact usage for the header's hover card: everything at a glance. */
-export function UsageSummary({ status, info, agentInfo }: { status?: AgentStatus; info?: ChatInfo; agentInfo?: AgentPaneInfo }) {
+export function UsageSummary({ status, info, agentInfo, integration }: { status?: AgentStatus; info?: ChatInfo; agentInfo?: AgentPaneInfo; integration?: HostState['agyIntegration'] }) {
   const ctx = contextOf(status, info)
   const cost = status?.costUsd ?? info?.stats.costUsd
   const dur = status?.durationMs ?? info?.stats.durationMs
-  const five = liveWindow(status?.fiveHour)
-  const week = liveWindow(status?.sevenDay)
-  const row = (label: string, w?: { pct: number; resetsAt?: number; reset?: boolean }) =>
-    w && (
-      <div>
-        <div className="mb-1 flex items-baseline gap-2 text-[12px]">
-          <span className="text-fg-2">{label}</span>
-          <span className="text-fg-3">{w.reset ? 'reset' : resetsIn(w.resetsAt)}</span>
-          <span className={clsx('tabular ml-auto font-semibold', w.pct >= 85 ? 'text-danger' : w.pct >= 60 ? 'text-warn' : 'text-fg')}>{Math.round(w.pct)}%</span>
-        </div>
-        <Meter value={w.pct} tone="auto" />
-      </div>
-    )
+  const agent = agentInfo?.kind ?? info?.agent
   return (
     <div className="space-y-3 text-[12px]">
       <div>
@@ -133,18 +154,19 @@ export function UsageSummary({ status, info, agentInfo }: { status?: AgentStatus
           <span className="font-semibold text-fg">Context</span>
           <span className="tabular ml-auto text-fg-2">{ctx.size ? `${tokens(ctx.used)} / ${tokens(ctx.size)}` : tokens(ctx.used)}</span>
         </div>
-        <Meter value={ctx.pct ?? 0} tone="auto" />
+        {ctx.pct !== undefined && <Meter value={ctx.pct} tone="auto" />}
         <div className="mt-1 text-fg-3">
-          {ctx.pct !== undefined ? `${Math.round(ctx.pct)}% used` : ctx.compacted ? 'Compacted · size shows after the next reply' : 'Not reported yet'}
+          {contextDescription(ctx)}
           {!!info?.stats.compactions && ` · compacted ${info.stats.compactions}×`}
         </div>
       </div>
-      {(five || week) && (
+      {(status?.fiveHour || status?.sevenDay || agent === 'antigravity') && (
         <div className="space-y-2.5 border-t border-line pt-3">
-          {row('5-hour', five)}
-          {row('Weekly', week)}
+          <RateRow label="5-hour" w={status?.fiveHour} agent={agent} />
+          <RateRow label="Weekly" w={status?.sevenDay} agent={agent} />
         </div>
       )}
+      <AgyUsageNote status={status} agent={agent} integration={integration} />
       {status?.stale?.limits === 'account' && <div className="border-t border-line pt-3 text-fg-3">New account: its limits show after the next reply.</div>}
       {agentInfo?.statusStopped && <div className="border-t border-line pt-3 text-fg-3">Cost and effort paused; reconnecting…</div>}
       <div className={clsx('grid gap-2 border-t border-line pt-3', showsCost(info?.agent) ? 'grid-cols-3' : 'grid-cols-2')}>
@@ -183,16 +205,17 @@ export function UsagePanel({ status, info, onCompact, host, agent, agentInfo, pa
     <div className="space-y-4">
       {(agent === 'claude' || agent === 'antigravity') && host && integration && integration !== 'installed' && integration !== 'unknown' && <IntegrationNote host={host} agent={agent} />}
       {agentInfo?.statusStopped && host && pane && <StoppedNote host={host.config.id} pane={pane} />}
+      <AgyUsageNote status={status} agent={agent} integration={integration} />
       <section className="rounded-3xl border border-line bg-elev shadow-card p-3.5">
         <div className="flex items-baseline gap-2">
           <Gauge className="size-4 translate-y-0.5 text-fg-3" />
           <span className="text-[13.5px] font-semibold">Context window</span>
           <span className="tabular ml-auto text-[13px] text-fg-2">{ctx.size ? `${tokens(ctx.used)} / ${tokens(ctx.size)}` : tokens(ctx.used)}</span>
         </div>
-        <Meter value={ctx.pct ?? 0} tone="auto" className="mt-2.5 h-2" />
+        {ctx.pct !== undefined && <Meter value={ctx.pct} tone="auto" className="mt-2.5 h-2" />}
         <div className="mt-2 flex items-center gap-2 text-[12px] text-fg-3">
           <span className="tabular">
-            {ctx.pct !== undefined ? `${Math.round(ctx.pct)}% used` : ctx.compacted ? 'Compacted · size shows after the next reply' : 'No usage reported yet'}
+            {contextDescription(ctx)}
           </span>
           {!!stats?.compactions && (
             <span className="flex items-center gap-1">
@@ -214,15 +237,15 @@ export function UsagePanel({ status, info, onCompact, host, agent, agentInfo, pa
         </section>
       )}
 
-      {(hasLimits || status?.credits) && (
+      {(hasLimits || status?.credits || agent === 'antigravity') && (
         <section className="space-y-3.5 rounded-3xl border border-line bg-elev shadow-card p-3.5">
           <div className="flex items-baseline text-[13.5px] font-semibold">
             Plan limits
             {status?.plan && <span className="ml-2 text-[12px] font-normal capitalize text-fg-3">{status.plan}</span>}
             {status?.credits && <span className="ml-auto text-[12px] font-normal text-fg-2">Credits: {status.credits.unlimited ? 'unlimited' : status.credits.balance ?? '—'}</span>}
           </div>
-          <RateRow label="5-hour window" w={status?.fiveHour} />
-          <RateRow label="Weekly" w={status?.sevenDay} />
+          <RateRow label="5-hour window" w={status?.fiveHour} agent={agent} />
+          <RateRow label="Weekly" w={status?.sevenDay} agent={agent} />
         </section>
       )}
 

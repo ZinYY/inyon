@@ -212,6 +212,37 @@ mod agy_status_tests {
         assert!((st.status.seven_day.unwrap().pct.0 - 10.0).abs() < 0.005);
     }
 
+    #[test]
+    fn empty_context_is_zero_and_missing_percentage_is_calculated() {
+        let mut data = payload();
+        data["context_window"] = json!({"total_input_tokens": 0, "context_window_size": 100000});
+        let st = agy_status(&panes(1000.0, data.clone()), None, "%7", 990.0, Some("c1")).unwrap();
+        assert_eq!(st.status.context_used, Some(Num(0.0)));
+        assert_eq!(st.status.context_pct, Some(Num(0.0)));
+        data["context_window"]["total_input_tokens"] = json!(25000);
+        let st = agy_status(&panes(1000.0, data.clone()), None, "%7", 990.0, Some("c1")).unwrap();
+        assert_eq!(st.status.context_pct, Some(Num(25.0)));
+        data["context_window"]["context_window_size"] = json!(0);
+        data["context_window"]["total_input_tokens"] = json!(-1);
+        let st = agy_status(&panes(1000.0, data), None, "%7", 990.0, Some("c1")).unwrap();
+        assert_eq!(st.status.context_used, None);
+        assert_eq!(st.status.context_size, None);
+        assert_eq!(st.status.context_pct, None);
+    }
+
+    #[test]
+    fn quota_follows_model_family_even_without_a_display_name() {
+        let mut data = payload();
+        data["model"] = json!({"id": "claude-sonnet-4-6"});
+        let st = agy_status(&panes(1000.0, data.clone()), None, "%7", 990.0, Some("c1")).unwrap();
+        assert_eq!(st.status.five_hour.unwrap().pct, Num(90.0));
+        assert_eq!(st.status.seven_day, None);
+        data["model"] = json!({});
+        let st = agy_status(&panes(1000.0, data), None, "%7", 990.0, Some("c1")).unwrap();
+        assert_eq!(st.status.five_hour, None);
+        assert_eq!(st.status.seven_day, None);
+    }
+
     /// ignores a payload from before the process started, or for another conversation
     #[test]
     fn ignores_a_payload_from_before_the_process_started_or_for_another_conversation() {

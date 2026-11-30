@@ -9,9 +9,9 @@ import { isBusy } from '@inyon/protocol'
 import type { SessionModel } from './useSession.ts'
 import { RenameSheet } from './RenameSheet.tsx'
 import { ConversationsSheet } from './ConversationsSheet.tsx'
-import { contextOf, UsageSummary, useTick } from './Usage.tsx'
+import { contextOf, quotaOf, quotaLabel, UsageSummary, useTick } from './Usage.tsx'
 import { AgentLogo } from '../../lib/skin.tsx'
-import { liveWindow, openLink, shortPath, tokens } from '../../lib/format.ts'
+import { openLink, shortPath, tokens } from '../../lib/format.ts'
 import { paneTitle, terminalName } from '../../lib/overview.ts'
 import { IconButton, Menu, Segmented } from '../ui/primitives.tsx'
 import { StateDot, StatePill, shownState } from '../ui/status.tsx'
@@ -39,7 +39,7 @@ function ContextRing({ pct, warn }: { pct?: number; warn?: boolean }) {
 function UsageChip({ s, onOpen }: { s: SessionModel; onOpen: () => void }) {
   const { status, info } = s
   const ctx = contextOf(status, info)
-  const five = liveWindow(status?.fiveHour)
+  const five = quotaOf(status?.fiveHour, s.agent)
   const stopped = s.ref?.pane.agent?.statusStopped
   return (
     <div className="group/usage relative">
@@ -51,12 +51,12 @@ function UsageChip({ s, onOpen }: { s: SessionModel; onOpen: () => void }) {
       >
         <ContextRing pct={ctx.pct} warn={stopped} />
         <span className="tabular hidden sm:inline">{ctx.pct !== undefined ? `${Math.round(ctx.pct)}%` : tokens(ctx.used)}</span>
-        {five && <span className="tabular hidden text-fg-3 lg:inline">· 5h {Math.round(five.pct)}%</span>}
+        {five && <span className="tabular hidden text-fg-3 lg:inline">· 5h {quotaLabel(five)}</span>}
       </button>
       {/* visibility goes with the opacity, so the card fades out as well as in; leaving is the quicker of the two */}
       <div className="pointer-events-none invisible absolute right-0 top-full z-30 w-[290px] pt-2 opacity-0 transition-[opacity,visibility] duration-(--dur-exit) ease-in group-hover/usage:pointer-events-auto group-hover/usage:visible group-hover/usage:opacity-100 group-hover/usage:duration-(--dur-small) group-hover/usage:ease-out-soft group-focus-within/usage:visible group-focus-within/usage:opacity-100 group-focus-within/usage:duration-(--dur-small) group-focus-within/usage:ease-out-soft max-md:hidden">
         <div className="rounded-3xl border border-line bg-elev p-4 shadow-float">
-          <UsageSummary status={status} info={info} agentInfo={s.ref?.pane.agent} />
+          <UsageSummary status={status} info={info} agentInfo={s.ref?.pane.agent} integration={s.ref?.host.agyIntegration} />
         </div>
       </div>
     </div>

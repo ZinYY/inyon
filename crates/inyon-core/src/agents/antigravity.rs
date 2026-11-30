@@ -336,7 +336,7 @@ fn unix(v: Option<&Value>) -> Option<Num> {
 }
 
 fn bucket(q: Option<&Value>) -> Option<RateWindow> {
-    let f = q.at("remaining_fraction").num()?;
+    let f = q.at("remaining_fraction").num().filter(|f| f.is_finite())?;
     Some(RateWindow { pct: Num(((1.0 - f) * 100.0).clamp(0.0, 100.0)), resets_at: unix(q.at("reset_time")) })
 }
 
@@ -426,25 +426,31 @@ pub fn agy_status(statuses: &IndexMap<String, AgyStatusPane>, integration: Optio
     }
     let cw = d.at("context_window");
     let display = d.at("model").at("display_name").str();
+    let model_id = d.at("model").at("id").str();
     // Claude and GPT models draw on the "3p" quota; Gemini models on their own
-    let group = if re!(r"claude|gpt", "i").is_match(display.unwrap_or("")) { "3p" } else { "gemini" };
-    let size = cw.at("context_window_size").num().filter(|x| *x > 0.0);
-    let used = cw.at("total_input_tokens").num().filter(|x| *x > 0.0);
+    // Missing model labels must not silently select another model family's quota.
+    let model = format!("{} {}", model_id.unwrap_or(""), display.unwrap_or(""));
+    let group = if re!(r"claude|gpt", "i").is_match(&model) { Some("3p") }
+        else if re!(r"gemini", "i").is_match(&model) { Some("gemini") } else { None };
+    let size = cw.at("context_window_size").num().filter(|x| x.is_finite() && *x > 0.0);
+    let used = cw.at("total_input_tokens").num().filter(|x| x.is_finite() && *x >= 0.0);
     let finite = |v: Option<&Value>| v.num().filter(|x| x.is_finite()).map(Num);
     let quota = d.at("quota");
     let status = AgentStatus {
-        model: agy_model_name(display),
-        model_id: d.at("model").at("id").str().map(str::to_owned),
+        model: agy_model_name(display.or(model_id)),
+        model_id: model_id.map(str::to_owned),
         effort: string_of(d.at("model").at("effort")).filter(|e| !e.is_empty())
             .or_else(|| display.and_then(agy_effort)).or_else(|| d.at("model").at("id").str().and_then(agy_effort)),
         cost_usd: finite(d.at("cost").at("total_cost_usd")),
         duration_ms: finite(d.at("cost").at("total_duration_ms")),
         version: string_of(d.at("version")),
-        context_pct: size.and(cw.at("used_percentage").num()).map(Num),
+        context_pct: size.and(cw.at("used_percentage").num().filter(|x| x.is_finite() && *x >= 0.0))
+            .or_else(|| used.zip(size).map(|(used, size)| used / size * 100.0))
+            .map(|pct| Num(pct.clamp(0.0, 100.0))),
         context_used: used.map(Num),
         context_size: size.map(Num),
-        five_hour: bucket(quota.at(&format!("{group}-5h"))),
-        seven_day: bucket(quota.at(&format!("{group}-weekly"))),
+        five_hour: group.and_then(|group| bucket(quota.at(&format!("{group}-5h")))),
+        seven_day: group.and_then(|group| bucket(quota.at(&format!("{group}-weekly")))),
         plan: string_of(d.at("plan_tier")),
         ..empty_status(st.ts * 1000.0)
     };
