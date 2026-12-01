@@ -1459,6 +1459,7 @@ mod tests {
             installed: vec![],
             signed_in: vec![],
             agy_conversations: Default::default(),
+            agy_full_transcripts: Default::default(),
             codex_threads: Default::default(),
             agy_status: Default::default(),
             agy_titles: Default::default(),

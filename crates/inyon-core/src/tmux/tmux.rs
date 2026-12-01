@@ -853,11 +853,30 @@ fi
 echo "@@CLIENTS"
 tmux list-clients -F '#{session_id} #{client_control_mode} #{client_activity} #{pane_id}' 2>/dev/null
 echo "@@PS"
+# Only pane descendants need command lines. Unrelated processes (including this
+# large SSH probe command and desktop apps) need only a PID for liveness checks.
+# Keep five generations: find_agent searches four, then checks a wrapper child.
+inyon_roots=$(tmux list-panes -a -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ')
 # etimes (seconds) is Linux procps; elsewhere (macOS, BusyBox) etime is [[dd-]hh:]mm:ss
-ps -e -o pid=,ppid=,etimes=,comm=,args= 2>/dev/null || ps -A -o pid=,ppid=,etime=,comm=,args= 2>/dev/null | awk '{
+{ ps -e -o pid=,ppid=,etimes=,comm=,args= 2>/dev/null || ps -A -o pid=,ppid=,etime=,comm=,args= 2>/dev/null | awk '{
   n = split($3, t, /[-:]/); d = 0; h = 0
   if ($3 ~ /-/) { d = t[1]; h = t[2]; m = t[3]; s = t[4] } else if (n == 3) { h = t[1]; m = t[2]; s = t[3] } else { m = t[1]; s = t[2] }
-  $3 = d * 86400 + h * 3600 + m * 60 + s; print }'
+  $3 = d * 86400 + h * 3600 + m * 60 + s; print }'; } | awk -v roots="$inyon_roots" '
+  BEGIN { n = split(roots, ids, /[[:space:]]+/); for (i = 1; i <= n; i++) if (ids[i] ~ /^[0-9]+$/) keep[ids[i]] = 1 }
+  $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && NF >= 5 {
+    order[++count] = $1; parent[$1] = $2; row[$1] = $0
+  }
+  END {
+    for (i = 1; i <= count; i++) {
+      pid = order[i]; ancestor = pid; full = 0
+      for (depth = 0; depth <= 5; depth++) {
+        if (ancestor in keep) { full = 1; break }
+        if (!(ancestor in parent) || parent[ancestor] == ancestor) break
+        ancestor = parent[ancestor]
+      }
+      if (full) print row[pid]; else print pid, 0, 0, "-", "-"
+    }
+  }'
 echo "@@CWD"
 # no /proc on macOS: lsof knows the working directory there
 for p in $(pgrep -f 'claude|codex|opencode|gemini|command-?code|agy' 2>/dev/null); do
@@ -1332,6 +1351,27 @@ mod tests {
         let mut child = Command::new("/bin/sh").arg("-n").stdin(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(PROBE.as_bytes()).unwrap();
         assert!(child.wait().unwrap().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_limits_arguments_to_pane_trees_but_keeps_background_liveness() {
+        let section = PROBE.split("echo \"@@PS\"").nth(1).unwrap().split("echo \"@@CWD\"").next().unwrap();
+        // Deliberately reverse PID/ancestry order. Include a native Codex child
+        // five levels down, an unrelated desktop process and a parked Claude.
+        let rows = "15 14 60 codex /opt/codex --resume 11111111-2222-4333-8444-555555555555\n14 13 61 node node codex.js\n13 12 62 sh sh wrapper\n12 11 63 sh sh wrapper\n11 10 64 sh sh wrapper\n10 1 65 zsh zsh\n80 1 90 claude claude --background\n90 1 99 browser browser VERY_LONG_DESKTOP_ARGUMENT\n";
+        for roots in ["10", "10\n80", ""] {
+            let script = format!("tmux() {{ printf '%s\\n' '{roots}'; }}\nps() {{ cat <<'PS_ROWS'\n{rows}PS_ROWS\n}}\n{section}");
+            let out = std::process::Command::new("sh").arg("-c").arg(script).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let out = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(out.lines().count(), 8);
+            assert!(!out.contains("VERY_LONG_DESKTOP_ARGUMENT"));
+            assert!(out.contains("90 0 0 - -"));
+            assert_eq!(out.contains("/opt/codex --resume"), !roots.is_empty());
+            assert_eq!(out.contains("claude --background"), roots.contains("80"));
+            assert!(parse_probe(&format!("@@PS\n{out}@@CODEX\n80 11111111-2222-4333-8444-555555555555\n@@END\n"), "", 0, 0.0).unwrap().codex_threads.contains_key(&80));
+        }
     }
 
     #[test]
