@@ -318,6 +318,56 @@ fn the_report_reads_opencodes_providers_from_a_listing_long_enough_for_base64_to
 
 #[cfg(unix)]
 #[test]
+fn antigravity_detects_macos_keychain_metadata_without_reading_secrets() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempDir::new("inyon-agy-auth-");
+    let bin = home.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (name, source) in [
+        ("uname", "#!/bin/sh\nprintf '%s\\n' \"$TEST_OS\"\n"),
+        (
+            "security",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/keychain-call\"\n[ \"$*\" = 'find-generic-password -s gemini -a antigravity' ] || exit 2\necho 'private keychain metadata'\necho 'private keychain diagnostic' >&2\n[ \"$TEST_KEYCHAIN\" = present ]\n",
+        ),
+    ] {
+        let p = bin.join(name);
+        std::fs::write(&p, source).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let check = |os: &str, keychain: &str| {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(signed_in_test(AgentKind::Antigravity))
+            .env("HOME", &home.0)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("TEST_OS", os)
+            .env("TEST_KEYCHAIN", keychain)
+            .output()
+            .unwrap();
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.is_empty());
+        out.status.success()
+    };
+    let call = home.path("keychain-call");
+    assert!(!check("Linux", "present"));
+    assert!(!call.exists(), "Linux must not query macOS Keychain");
+    assert!(!check("Darwin", "missing"));
+    assert!(check("Darwin", "present"));
+    std::fs::remove_file(&call).unwrap();
+    let dir = home.path(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"colorScheme":"dark"}"#).unwrap();
+    assert!(!check("Linux", "missing"));
+    std::fs::write(dir.join("antigravity-oauth-token"), "synthetic-token").unwrap();
+    assert!(check("Darwin", "missing"));
+    assert!(!call.exists(), "file credentials should not query Keychain");
+    std::fs::remove_file(dir.join("antigravity-oauth-token")).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"modelProvider":"gemini"}"#).unwrap();
+    assert!(check("Linux", "missing"));
+}
+
+#[cfg(unix)]
+#[test]
 fn qwen_code_counts_as_signed_in_once_auth_picked_a_method_not_when_it_only_saved_preferences() {
     let home = TempDir::new("inyon-qwen-");
     let signed_in = || std::process::Command::new("sh").arg("-c").arg(signed_in_test(AgentKind::Qwen)).env("HOME", &home.0).status().unwrap().success();
