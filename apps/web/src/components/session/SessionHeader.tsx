@@ -195,8 +195,8 @@ export function SessionHeader({
               def.chat && { key: 'reload-chat', label: 'Reload full chat', hint: 'Read the original records again', icon: <RotateCw className="size-4" />, onSelect: actions.reloadChat },
               agent === 'opencode' && { key: 'redo', label: 'Redo last undo', icon: <RotateCw className="size-4" />, onSelect: actions.redo },
               agent === 'opencode' && { key: 'share', label: info?.share ? 'Stop sharing' : 'Share link…', icon: <Link2 className="size-4" />, onSelect: () => actions.share(!info?.share) },
-              switchable && { key: 'conversations', label: 'Past conversations…', icon: <History className="size-4" />, onSelect: () => setConvos(true) },
-              def.set.clear && { key: 'clear', label: 'Clear conversation/新对话', icon: <Trash2 className="size-4" />, danger: true, onSelect: actions.clear },
+              switchable && { key: 'conversations', label: 'Past Sessions / 历史对话', icon: <History className="size-4" />, onSelect: () => setConvos(true) },
+              def.set.clear && { key: 'clear', label: 'Clear Session / 新对话', icon: <Trash2 className="size-4" />, danger: true, onSelect: actions.clear },
             ].filter((it: any) => it && (!s.screen?.prompt || it.key === 'reload-chat' || it.key === 'conversations')) as any}
             trigger={({ toggle, ref: r }) => (
               <button ref={r} type="button" onClick={toggle} aria-label="More" className="flex size-8 shrink-0 items-center justify-center rounded-full text-fg-2 hover:bg-hover">

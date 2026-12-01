@@ -38,7 +38,7 @@ beforeEach(() => {
   useStore.setState({ toasts: [] })
 })
 
-describe('Past conversations', () => {
+describe('Past Sessions / 历史对话', () => {
   test('lists them for the pane, newest first, with the open one marked', async () => {
     answer()
     await render(sheet())
@@ -250,7 +250,7 @@ describe('the session header', () => {
     const user = userEvent.setup()
     await render(header('claude'))
     await user.click(screen.getAllByRole('button', { name: 'More' }).at(-1)!)
-    await user.click(screen.getByRole('menuitem', { name: /Past conversations/ }))
+    await user.click(screen.getByRole('menuitem', { name: /Past Sessions/ }))
     await flush()
     expect(screen.getByText('Write the README')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Close' }))
@@ -266,7 +266,7 @@ describe('the session header', () => {
     const user = userEvent.setup()
     await render(header('gemini'))
     await user.click(screen.getAllByRole('button', { name: 'More' }).at(-1)!)
-    expect(screen.queryByRole('menuitem', { name: /Past conversations/ })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /Past Sessions/ })).toBeNull()
     expect(openMenu('conversations')).toBe(false)
   })
 })

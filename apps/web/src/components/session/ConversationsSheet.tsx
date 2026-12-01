@@ -62,7 +62,7 @@ export function ConversationsSheet({ host, pane, agent, working, open, onClose }
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Past conversations" icon={<History className="size-4 text-fg-3" />}>
+    <Sheet open={open} onClose={onClose} title="Past Sessions / 历史对话" icon={<History className="size-4 text-fg-3" />}>
       {loaded.state === 'loading' && <Waiting shape="rows" count={4} label={`Reading ${name}'s conversations…`} />}
       {loaded.state === 'error' && (
         <Empty title="Couldn't load conversations" action={<Button onClick={load}>Try again</Button>}>

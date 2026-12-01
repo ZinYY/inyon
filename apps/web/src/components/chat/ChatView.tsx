@@ -618,7 +618,7 @@ function NotRunning({
         )}
         {!!agent && !!agentDef(agent).conversations?.length && (
           <Button variant="ghost" onClick={() => openMenu('conversations')}>
-            <History className="size-4" /> Past conversations
+            <History className="size-4" /> Past Sessions / 历史对话
           </Button>
         )}
         {kinds.map((k) => (

@@ -55,7 +55,7 @@ export function paneMenu(r: PaneRef, nav: NavigateFunction): MenuItem[] {
     canSchedule(host) && a && { key: 'close-done', label: m?.closeWhenDone ? 'Keep open when done' : 'Close when done', icon: <CircleCheck className="size-4" />, onSelect: () => void closeWhenDone(r, !m?.closeWhenDone) },
     { key: 'rename', label: 'Rename…', icon: <Pencil className="size-4" />, separated: true, onSelect: () => openActionSheet({ kind: 'rename', r }) },
     { key: 'rename-session', label: 'Rename tmux session…', icon: <Pencil className="size-4" />, onSelect: () => openActionSheet({ kind: 'tmux-session', r }) },
-    a && !!agentDef(a.kind)?.conversations?.length && { key: 'conversations', label: 'Past conversations…', icon: <History className="size-4" />, onSelect: () => openActionSheet({ kind: 'conversations', r }) },
+    a && !!agentDef(a.kind)?.conversations?.length && { key: 'conversations', label: 'Past Sessions / 历史对话', icon: <History className="size-4" />, onSelect: () => openActionSheet({ kind: 'conversations', r }) },
     !!a?.sessionId && copyItem('copy', 'Copy session ID', a.sessionId!, 'Session ID'),
     { key: 'end', label: 'End session…', icon: <CircleX className="size-4" />, danger: true, separated: true, onSelect: () => void endSession(r) },
   ])
