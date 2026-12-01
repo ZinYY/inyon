@@ -30,11 +30,11 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sources="$RUNNER_TEMP/inyon-ubuntu.list"
-          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any)
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 -o APT::Update::Error-Mode=any)
           installed=false
-          for mirror in https://archive.ubuntu.com/ubuntu https://mirrors.edge.kernel.org/ubuntu; do
+          for mirror in http://azure.archive.ubuntu.com/ubuntu https://archive.ubuntu.com/ubuntu https://mirrors.edge.kernel.org/ubuntu; do
             printf 'deb %s noble main universe\ndeb %s noble-updates main universe\ndeb %s noble-security main universe\n' "$mirror" "$mirror" "$mirror" > "$sources"
-            if sudo apt-get "${apt_options[@]}" update -qq && sudo apt-get "${apt_options[@]}" install -y musl-tools python3; then
+            if sudo timeout --kill-after=10s 120s apt-get "${apt_options[@]}" update -qq && sudo timeout --kill-after=10s 120s apt-get "${apt_options[@]}" install -y musl-tools python3; then
               installed=true
               break
             fi
@@ -66,7 +66,7 @@ jobs:
       - run: bun run --cwd apps/web build
         env:
           VITE_INYON_PHONE_CORE: none
-      - run: cargo test --no-fail-fast -p inyon-engine -p inyon-core -p inyon-backends -p inyon-api -p inyon-cli -p inyon-hub
+      - run: cargo test --no-fail-fast -p inyon-engine -p inyon-core -p inyon-backends -p inyon-api -p inyon-cli -p inyon-hub -p inyon-chat-core
       - run: cargo build --release --locked -p inyon-cli --target x86_64-unknown-linux-musl
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
@@ -145,11 +145,11 @@ jobs:
       - name: Install release signing tool
         run: |
           sources="$RUNNER_TEMP/inyon-ubuntu.list"
-          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any)
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 -o APT::Update::Error-Mode=any)
           installed=false
-          for mirror in https://archive.ubuntu.com/ubuntu https://mirrors.edge.kernel.org/ubuntu; do
+          for mirror in http://azure.archive.ubuntu.com/ubuntu https://archive.ubuntu.com/ubuntu https://mirrors.edge.kernel.org/ubuntu; do
             printf 'deb %s noble main universe\ndeb %s noble-updates main universe\ndeb %s noble-security main universe\n' "$mirror" "$mirror" "$mirror" > "$sources"
-            if sudo apt-get "${apt_options[@]}" update -qq && sudo apt-get "${apt_options[@]}" install -y minisign; then
+            if sudo timeout --kill-after=10s 120s apt-get "${apt_options[@]}" update -qq && sudo timeout --kill-after=10s 120s apt-get "${apt_options[@]}" install -y minisign; then
               installed=true
               break
             fi
