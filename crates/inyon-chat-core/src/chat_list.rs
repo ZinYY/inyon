@@ -103,18 +103,18 @@ pub fn without_recorded(live: Option<Vec<LiveItem>>, items: &[ChatItem]) -> Opti
     Some(live.into_iter().filter(|l| !ids.contains(l.id.as_str())).collect())
 }
 
-/// Text the hub read off the screen (id "screen:…") has no record with its id. A new reply on record
+/// Screen and MessageDisplay previews have ids unrelated to their transcript records. A new reply on record
 /// takes its place now; the hub sends whatever of it is still unrecorded a moment later, so the
 /// reply never shows twice in between.
 pub fn without_screen_read(live: Option<Vec<LiveItem>>, fresh: &[ChatItem]) -> Option<Vec<LiveItem>> {
     let live = live?;
-    if !live.iter().any(|l| l.id.starts_with("screen:")) {
+    if !live.iter().any(|l| (l.id.starts_with("screen:") || l.id.starts_with("display:"))) {
         return Some(live);
     }
     if !fresh.iter().any(|i| matches!(i, ChatItem::Assistant { block: inyon_protocol::AssistantBlock::Text { .. }, .. })) {
         return Some(live);
     }
-    Some(live.into_iter().filter(|l| !l.id.starts_with("screen:")).collect())
+    Some(live.into_iter().filter(|l| !(l.id.starts_with("screen:") || l.id.starts_with("display:"))).collect())
 }
 
 pub(crate) fn sends(info: Option<&ChatInfo>) -> &[SendState] {
@@ -551,6 +551,15 @@ mod tests {
         assert_eq!(c.live, Some(vec![]));
         // the hub says nothing is being written
         c.reduce(&live(json!([])), NOW);
+        assert_eq!(c.live, Some(vec![]));
+    }
+
+    #[test]
+    fn official_display_preview_gives_way_to_a_record_with_a_different_id() {
+        let mut c = ChatData::default();
+        c.reduce(&reset("k", vec![item::user("How is the weather in San Diego?")], false), NOW);
+        c.reduce(&live(json!([{ "id": "display:hook-uuid", "kind": "text", "text": "San Diego has" }])), NOW);
+        c.reduce(&append(vec![recorded("San Diego has mild coastal weather.", "api-message")]), NOW);
         assert_eq!(c.live, Some(vec![]));
     }
 

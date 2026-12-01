@@ -1230,6 +1230,30 @@ fn windows_claude_streams_official_batches_while_its_terminal_only_shows_a_spinn
 }
 
 #[test]
+fn subscribed_display_preview_is_cleared_when_record_arrives_before_debounce() {
+    run(|| async {
+        let _fake = Fake::install(|_, _, _| ok(""));
+        machine("display-race", "local", json!([])).borrow_mut().hold_polls();
+        let w = watchers().get("display-race", "%9");
+        {
+            let mut st = w.st.borrow_mut();
+            st.display_live = true;
+            st.live_json = "[]".into();
+            st.screen_live = Some(LiveItem { id: "display:hook-uuid".into(), kind: inyon_protocol::LiveKind::Text, text: "San Diego has".into(), turn_id: None });
+        }
+        let phone = Rc::new(Phone::default());
+        w.subscribe(phone.clone());
+        assert_eq!(live_of(&phone).unwrap()[0].text, "San Diego has");
+        let base = Base::new("u", "t");
+        w.st.borrow_mut().items.push(with_seq(base.assistant("different-api-id", None, inyon_protocol::AssistantBlock::Text { text: "San Diego has mild coastal weather.".into() }), 1));
+        assert!(w.settle_screen_live());
+        w.live_soon(); wait(150).await;
+        assert_eq!(live_of(&phone), Some(vec![]));
+        watchers().stop("display-race:%9");
+    });
+}
+
+#[test]
 fn an_earlier_turns_record_landing_late_sends_the_reply_being_written_again() {
     run(|| async {
         let screen = crate::test_support::fixture("screens/claude/reply-streaming.txt");

@@ -805,13 +805,13 @@ fn without_recorded(live: Vec<LiveItem>, items: &[ChatItem]) -> Vec<LiveItem> {
     live.into_iter().filter(|l| !ids.contains(l.id.as_str())).collect()
 }
 
-/// Text read off the screen ("screen:…") has no record with its id: a new reply on record takes its
+/// Screen and MessageDisplay previews have ids unrelated to their transcript records: a new reply on record takes its
 /// place, and the watcher sends whatever is still unrecorded a moment later.
 fn without_screen_read(live: Vec<LiveItem>, fresh: &[ChatItem]) -> Vec<LiveItem> {
     if !fresh.iter().any(|i| matches!(i, ChatItem::Assistant { block: AssistantBlock::Text { .. }, .. })) {
         return live;
     }
-    live.into_iter().filter(|l| !l.id.starts_with("screen:")).collect()
+    live.into_iter().filter(|l| !(l.id.starts_with("screen:") || l.id.starts_with("display:"))).collect()
 }
 
 // ---------- apps ----------

@@ -169,6 +169,30 @@ fn an_app_back_with_nothing_missed_gets_an_empty_delta_and_a_resent_page_sends_n
 }
 
 #[test]
+fn official_display_preview_is_removed_with_the_record_even_without_a_live_clear() {
+    crate::test_util::block(async {
+        with_machine();
+        let (a, snapshot) = following_with_snapshot();
+        let mut chat = Chat::new();
+        chat.apply2(&snapshot, 0);
+        feed(live("display:hook-uuid", "San Diego has"));
+        for frame in a.frames() { chat.apply2(&frame, 0); }
+        assert_eq!(chat.live.as_ref().unwrap().len(), 1);
+        feed(ServerMsg::ChatAppend { key: KEY.into(), items: vec![item(6, "assistant", "San Diego has mild coastal weather.")] });
+        for frame in a.frames() { chat.apply2(&frame, 0); }
+        assert_eq!(chat.live, Some(vec![]));
+        // A new client must not inherit the obsolete preview from the stream cache either.
+        let b = app();
+        b.follow(KEY, None);
+        let mut reopened = Chat::new();
+        for frame in b.frames() { reopened.apply2(&frame, 0); }
+        assert!(reopened.live.as_ref().is_none_or(Vec::is_empty));
+        assert_eq!(reopened.items, chat.items);
+        b.close(); a.close();
+    });
+}
+
+#[test]
 fn an_app_back_after_a_small_gap_gets_one_delta_with_only_what_changed() {
     crate::test_util::block(async {
         with_machine();

@@ -373,14 +373,14 @@ export function withoutRecorded(live: LiveItem[] | undefined, items: ChatItem[])
 }
 
 /**
- * Text the hub read off the screen (id "screen:…") has no record with its id. A new reply on record
+ * Screen and MessageDisplay previews have ids unrelated to their transcript records. A new reply on record
  * takes its place now; the hub sends whatever of it is still unrecorded a moment later, so the
  * reply never shows twice in between.
  */
 export function withoutScreenRead(live: LiveItem[] | undefined, fresh: ChatItem[]): LiveItem[] | undefined {
-  if (!live?.some((l) => l.id.startsWith('screen:'))) return live
+  if (!live?.some((l) => (l.id.startsWith('screen:') || l.id.startsWith('display:')))) return live
   if (!fresh.some((i) => i.kind === 'assistant' && i.block.type === 'text')) return live
-  return live.filter((l) => !l.id.startsWith('screen:'))
+  return live.filter((l) => !(l.id.startsWith('screen:') || l.id.startsWith('display:')))
 }
 
 /** How long a "needs you" notification waits for the overview that carries the answers. */

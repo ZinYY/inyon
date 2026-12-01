@@ -76,6 +76,19 @@ describe('hub messages', () => {
     expect(chat('scr').live).toEqual([])
   })
 
+  test.each(['append', 'reset'] as const)('MessageDisplay previews leave atomically with the recorded reply on %s', (method) => {
+    const key = `display-${method}`
+    const user = item.user('How is the weather in San Diego?')
+    reset(key, [user])
+    emit({ t: 'chat.live', key, items: [{ id: 'display:hook-uuid', kind: 'text', text: 'San Diego has' }] })
+    expect(chat(key).live).toHaveLength(1)
+    const reply = item.text('San Diego has mild coastal weather.')
+    if (method === 'append') emit({ t: 'chat.append', key, items: [reply] })
+    else reset(key, [user, reply])
+    expect(chat(key).live).toEqual([])
+    expect(chat(key).items).toEqual([user, reply])
+  })
+
   test('a resent latest page keeps the earlier messages already loaded', () => {
     const old = [item.user('1'), item.text('2'), item.user('3'), item.text('4')]
     reset('k', old, true)

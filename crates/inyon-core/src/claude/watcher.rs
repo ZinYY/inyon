@@ -2718,9 +2718,9 @@ impl ChatWatcher {
         let Some(live) = st.screen_live.take() else { return false };
         let text = if st.display_live { super::display_reply::pending_text(&live.text, &st.items) }
             else { unrecorded(&live.text, &recent_replies(&st.items)) };
-        if !text.is_empty() {
-            st.live_json = String::new();
-        }
+        // subscribe() may have sent this preview before the debounced live broadcast.
+        // Even an empty result must be sent, otherwise that subscriber keeps a stale copy.
+        st.live_json = String::new();
         st.screen_live = (!text.is_empty()).then_some(LiveItem { text, ..live });
         true
     }
