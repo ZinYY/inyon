@@ -265,3 +265,26 @@ test('opening BTW waits for a different thread and accepts multiline questions',
   await operation
   expect(useStore.getState().chats[key].clearing).toBeUndefined()
 })
+
+
+test('a closed pane keeps history but stops automatic reconnect retries', async () => {
+  const { pane, key } = conversation()
+  const original = useStore.getState().chats[key].items
+  useStore.setState({ connected: false }); waitForConnection('box', pane)
+  api.refreshConversation.mockRejectedValue(Object.assign(new Error('This terminal session has been closed.'), { status: 404 }))
+  useStore.setState({ connected: true }); await recoverConnection('box', pane)
+  const chat = useStore.getState().chats[key]
+  expect(chat.clearing).toMatchObject({ phase: 'failed', label: 'Session closed', reconnect: false })
+  expect(chat.clearing?.retained?.items).toEqual(original)
+  await recoverConnection('box', pane)
+  expect(api.refreshConversation).toHaveBeenCalledTimes(1)
+  expect(api.send).not.toHaveBeenCalled()
+})
+
+test('a temporarily offline machine remains eligible for automatic reconnect', async () => {
+  const { pane, key } = conversation()
+  useStore.setState({ connected: false }); waitForConnection('box', pane)
+  api.refreshConversation.mockRejectedValue(Object.assign(new Error('The machine is still reconnecting.'), { status: 503 }))
+  useStore.setState({ connected: true }); await recoverConnection('box', pane)
+  expect(useStore.getState().chats[key].clearing).toMatchObject({ phase: 'failed', reconnect: true })
+})

@@ -53,6 +53,12 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         // lists it (especially with PSmux's separate servers). Discovery is part of
         // the transition, not a reason to fail or repeat the fork command.
         let Some(found) = registry().find_pane(host, pane) else {
+            // Reconnect observes an existing pane; it cannot create one. A fresh
+            // inventory confirming it is gone must stop the 90-second retry loop.
+            // Mutations such as fork still wait for their newly created pane.
+            if options.read_only {
+                return Err(http(404, "This terminal session has been closed."));
+            }
             stable = 0;
             previous = None;
             sleep(500).await;
@@ -119,6 +125,20 @@ mod tests {
             assert!(!fake.cmds().iter().any(|cmd| cmd.contains("send-keys") || cmd.contains("new-window")));
         });
     }
+    #[test]
+    fn reconnect_to_a_closed_pane_stops_after_one_inventory() {
+        crate::test_support::rt::run(|| async {
+            let fake = crate::test_support::fake::Fake::install(|_, _, _| crate::test_support::fake::ok(""));
+            let rt = crate::test_support::machine("closed-pane", "local", serde_json::json!([]));
+            rt.borrow_mut().hold_polls();
+            let started = now_ms();
+            let error = refresh("closed-pane", "%9", RefreshOptions { read_only: true, ..Default::default() }).await.err().unwrap();
+            assert_eq!(error.status, Some(404));
+            assert!(now_ms() - started < 1000, "a closed pane must not enter the transition retry loop");
+            assert!(!fake.cmds().iter().any(|cmd| cmd.contains("capture-pane") || cmd.contains("send-keys")));
+        });
+    }
+
     #[test]
     fn reloading_an_exited_agent_completes_at_the_shell() {
         crate::test_support::rt::run(|| async {

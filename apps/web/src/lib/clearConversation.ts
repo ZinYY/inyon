@@ -182,7 +182,13 @@ export function recoverConnection(host: string, pane: string): Promise<void> | u
   const work = (async () => {
     try { await finish(host, pane, operation) }
     catch (e) {
-      if (current(key, operation)) patchChat(key, () => ({ clearing: { ...operation, phase: 'failed', error: (e as Error).message } }))
+      // Keep readable history and the input lock when the pane is gone, but
+      // stop automatic reconnect retries after the Hub confirms that fact.
+      const closed = (e as { status?: number } | null)?.status === 404
+      if (current(key, operation)) patchChat(key, () => ({ clearing: {
+        ...operation, phase: 'failed', reconnect: !closed, error: (e as Error).message,
+        ...(closed && { label: 'Session closed' }),
+      } }))
     } finally {
       recovering.delete(key)
       const next = useStore.getState().chats[key]?.clearing
