@@ -44,9 +44,13 @@ impl ProcessBackend {
     }
 
     fn ssh_args(&self, c: &HostConfig, tty: bool) -> Vec<String> {
+        // Captures and probe scripts repeat large amounts of text. SSH compresses
+        // both directions without remote caches, hooks or changes to user config.
         let mut args: Vec<String> = [
             "-o",
             "BatchMode=yes",
+            "-o",
+            "Compression=yes",
             "-o",
             "ControlMaster=auto",
             "-o",

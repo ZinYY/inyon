@@ -192,6 +192,8 @@ fn a_remote_machine_goes_through_ssh_with_one_shared_connection() {
             "-o",
             "BatchMode=yes",
             "-o",
+            "Compression=yes",
+            "-o",
             "ControlMaster=auto",
             "-o",
             "ControlPath=/data/cm/%C",
@@ -214,7 +216,7 @@ fn a_remote_machine_goes_through_ssh_with_one_shared_connection() {
             r"sh -c 'echo '\''hi'\'''",
         ]
     );
-    assert_eq!(b.argv(&c, "tmux attach", true)[21], "-tt");
+    assert_eq!(b.argv(&c, "tmux attach", true)[23], "-tt");
     assert_eq!(b.argv(&local(), "true", false), ["/bin/sh", "-c", "true"]);
 }
 
