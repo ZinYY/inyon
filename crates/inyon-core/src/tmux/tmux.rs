@@ -203,6 +203,8 @@ pub struct ProbeResult {
     pub signed_in: Vec<AgentKind>,
     /// Antigravity CLI: process id → the conversation it has open (from the presence lock it holds)
     pub agy_conversations: IndexMap<i64, String>,
+    /// Conversations with agy's unabridged transcript (not its clipped diagnostic log).
+    pub agy_full_transcripts: HashSet<String>,
     /// Codex TUI process → active thread, from its held writer lock (not its title).
     pub codex_threads: IndexMap<i64, Vec<String>>,
     /// Antigravity CLI: pane id → last status line payload
@@ -245,6 +247,7 @@ impl ProbeResult {
             installed: vec![],
             signed_in: vec![],
             agy_conversations: IndexMap::new(),
+            agy_full_transcripts: Default::default(),
             codex_threads: IndexMap::new(),
             agy_status: IndexMap::new(),
             agy_titles: IndexMap::new(),
@@ -316,6 +319,7 @@ pub fn parse_probe(stdout: &str, stderr: &str, code: i32, latency_ms: f64) -> Re
         installed: vec![],
         signed_in: vec![],
         agy_conversations: IndexMap::new(),
+        agy_full_transcripts: Default::default(),
         codex_threads: IndexMap::new(),
         agy_status: IndexMap::new(),
         agy_titles: IndexMap::new(),
@@ -463,6 +467,11 @@ pub fn parse_probe(stdout: &str, stderr: &str, code: i32, latency_ms: f64) -> Re
     for line in section("AGY") {
         if let Some(m) = re!(r"^\d+ (\d+) .*\/presence\/([0-9a-f-]{36})\.lock$").captures(line) {
             res.agy_conversations.insert(num(&m[1]) as i64, m[2].to_owned());
+        }
+    }
+    for line in section("AGYFULL") {
+        if re!(r"^[0-9a-f-]{36}$").is_match(line.jtrim()) {
+            res.agy_full_transcripts.insert(line.jtrim().to_owned());
         }
     }
     for line in section("AGYTITLE") {
@@ -886,6 +895,12 @@ for p in $(pgrep -x agy 2>/dev/null); do
     l=$(lsof -nP -p $p 2>/dev/null | awk -v p=$p '/antigravity-cli\/presence\/.*\.lock/ {print 0, p, $NF}' | tail -n 1)
   fi
   [ -n "$l" ] && echo "$l" && agy_ids="$agy_ids $(basename "${l##* }" .lock)"
+done
+echo "@@AGYFULL"
+# Prefer complete records, discovered with the existing probe (no extra SSH call).
+# Re-check on every probe so a new full transcript replaces an older clipped log.
+for id in $agy_ids; do case "$id" in *[!0-9a-f-]*) continue;; esac
+  [ -f "$HOME/.gemini/antigravity-cli/brain/$id/.system_generated/logs/transcript_full.jsonl" ] && echo "$id"
 done
 echo "@@AGYTITLE"
 # titles agy gives its conversations (shown in its /resume list)

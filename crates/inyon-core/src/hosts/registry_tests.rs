@@ -479,6 +479,7 @@ fn mode_probe(now: f64) -> ProbeResult {
         installed: vec![],
         signed_in: vec![],
         agy_conversations: IndexMap::new(),
+        agy_full_transcripts: Default::default(),
         codex_threads: IndexMap::new(),
         agy_status: IndexMap::new(),
         agy_titles: IndexMap::new(),

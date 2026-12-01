@@ -2,7 +2,8 @@
 //! status line payload into the agent's status.
 //!
 //! agy keeps each conversation under
-//! `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`: one line per
+//! `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`
+//! (older versions only have the truncated `transcript.jsonl`): one line per
 //! step, with a step_index. A model step (PLANNER_RESPONSE) carries its text, thinking and tool
 //! calls (each argument value JSON-encoded on its own); the steps that follow hold the tools'
 //! results, in order.
@@ -22,8 +23,9 @@ use crate::re;
 use crate::tmux::tmux::AgyStatusPane;
 use crate::hosts::host::{ExecOptions, Host};
 
-pub fn agy_transcript(home: &str, id: &str) -> String {
-    format!("{home}/.gemini/antigravity-cli/brain/{id}/.system_generated/logs/transcript.jsonl")
+pub fn agy_transcript(home: &str, id: &str, full: bool) -> String {
+    let name = if full { "transcript_full.jsonl" } else { "transcript.jsonl" };
+    format!("{home}/.gemini/antigravity-cli/brain/{id}/.system_generated/logs/{name}")
 }
 
 fn decode(v: &Value) -> Value {

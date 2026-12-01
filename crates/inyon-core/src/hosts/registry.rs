@@ -1426,7 +1426,7 @@ impl Registry {
         } else if proc.kind == AgentKind::Antigravity {
             // the conversation whose presence lock the process holds: exact, no guessing
             if let (Some(id), Some(home)) = (agy_conversation.filter(|c| !c.is_empty()), home.as_deref()) {
-                info.transcript_path = Some(agy_transcript(home, &id));
+                info.transcript_path = Some(agy_transcript(home, &id, pr.borrow().agy_full_transcripts.contains(&id)));
                 info.session_id = Some(id);
                 info.mapped_by = Some(MappedBy::Process);
             }

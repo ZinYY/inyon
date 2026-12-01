@@ -13,6 +13,59 @@ fn args(v: Value) -> Map<String, Value> {
     v.as_object().unwrap().clone()
 }
 
+#[cfg(unix)]
+#[test]
+fn the_probe_switches_from_the_legacy_log_to_complete_records_when_they_appear() {
+    use crate::test_support::TempDir;
+    use crate::tmux::tmux::{parse_probe, PROBE};
+    let home = TempDir::new("inyon-agy-full-");
+    let id = "11111111-2222-4333-8444-555555555555";
+    let home_str = home.0.to_str().unwrap();
+    let legacy = agy_transcript(home_str, id, false);
+    let full = agy_transcript(home_str, id, true);
+    std::fs::create_dir_all(std::path::Path::new(&legacy).parent().unwrap()).unwrap();
+    std::fs::write(&legacy, "diagnostic log").unwrap();
+    let section = PROBE.split("echo \"@@AGYFULL\"").nth(1).unwrap().split("echo \"@@AGYTITLE\"").next().unwrap();
+    let select = || {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("echo '@@AGYFULL'\n{section}\necho '@@END'"))
+            .env("HOME", &home.0)
+            .env("agy_ids", format!("{id} ../../other-conversation"))
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let probe = parse_probe(&String::from_utf8(out.stdout).unwrap(), "", 0, 0.0).unwrap();
+        assert!(probe.agy_full_transcripts.len() <= 1);
+        agy_transcript(home_str, id, probe.agy_full_transcripts.contains(id))
+    };
+    assert_eq!(select(), legacy, "older CLI versions still use their only log");
+    std::fs::write(&full, "complete log").unwrap();
+    assert_eq!(select(), full, "the next probe discovers the complete log");
+    std::fs::remove_file(&full).unwrap();
+    assert_eq!(select(), legacy);
+}
+
+#[test]
+fn complete_records_preserve_long_markdown_thinking_and_tool_arguments() {
+    let text = format!("{}\n### 2. Waterfront itinerary\n\n| Stop | Time |\n|---|---|\n| Bay | 20 min |\n\n$$t = d/v$$\n", "A long coastal walk. 海边散步。\n".repeat(500)).trim().to_owned();
+    let command = format!("printf '%s' '{}'", "waterfront ".repeat(1000));
+    let thinking = "Compare the walking times. ".repeat(500).trim().to_owned();
+    let mut doc = AntigravityDoc::new();
+    doc.apply(&json!({"step_index":0,"type":"PLANNER_RESPONSE","content":"### 2.\n<truncated 379 bytes>","truncated_fields":["content"]}));
+    let complete = json!({"step_index":0,"type":"PLANNER_RESPONSE","content":text,"thinking":thinking,
+        "tool_calls":[{"name":"run_command","args":{"CommandLine":serde_json::to_string(&command).unwrap()}}]});
+    doc.apply(&complete);
+    let items = serde_json::to_value(doc.items(&mut new_meta())).unwrap();
+    let items = items.as_array().unwrap();
+    assert_eq!(items.iter().filter(|i| i["block"]["text"] == text).count(), 1);
+    assert!(items.iter().any(|i| i["block"]["type"] == "thinking" && i["block"]["text"] == thinking));
+    assert!(items.iter().any(|i| i["block"]["input"]["command"] == command));
+    assert!(!serde_json::to_string(items).unwrap().contains("<truncated 379 bytes>"));
+    doc.apply(&complete);
+    assert_eq!(serde_json::to_value(doc.items(&mut new_meta())).unwrap().as_array().unwrap(), items);
+}
+
 #[test]
 fn initial_selection_uses_configuration_and_explicit_overrides_only() {
     let select = |argv: &[&str], settings: Value| initial_agy_selection(&argv.iter().map(|a| a.to_string()).collect::<Vec<_>>(), &settings);
