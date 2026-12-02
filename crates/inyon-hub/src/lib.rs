@@ -20,6 +20,7 @@ pub mod idle;
 pub mod index;
 pub mod limits;
 pub mod machines;
+pub mod monitor;
 pub mod node_dist;
 #[cfg(test)]
 mod organize_tests;

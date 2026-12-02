@@ -87,6 +87,7 @@ const ALREADY: &str = "This hub already has a password. Sign in instead.";
 
 pub fn routes(updater: Rc<crate::hub_update::HubUpdater>) -> Routes {
     let mut r = crate::server::hub_routes();
+    crate::monitor::routes(&mut r);
     r.add(
         "/api/session",
         Route::Any(api(
