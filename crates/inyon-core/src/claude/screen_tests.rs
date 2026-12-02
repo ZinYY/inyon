@@ -1214,3 +1214,13 @@ fn codex_particle_filter_keeps_actual_input_and_requires_an_empty_dim_composer()
     assert!(mixed.draft.unwrap().contains("literal input"));
     assert!(parse("\u{203a} \x1b[2mHint\x1b[0m \x1b[38;2;200;100;50m\u{2801}\x1b[39m", "").draft.is_some());
 }
+
+
+#[test]
+fn codex_startup_particle_in_the_prompt_separator_keeps_the_input_identifiable() {
+    let rows = vec!["\x1b[1m\u{203a}\x1b[0m\x1b[38;2;21;21;21m\u{2801}\x1b[39m\x1b[2mAsk Codex to do anything\x1b[0m".into(),
+        "\x1b[38;2;24;24;24m\u{2802}\x1b[39m".into(), "  GPT-6-Astra high".into(), "  ? for shortcuts".into()];
+    let s = parse_screen(&rows, Some(120), AgentKind::Codex);
+    assert_eq!(s.input_visible, Some(true));
+    assert_eq!(s.draft, None);
+}

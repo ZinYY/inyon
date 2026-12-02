@@ -336,7 +336,9 @@ fn codex_startup_placeholder(captured: &[String]) -> Option<Vec<String>> {
                 continue;
             }
             let ch = rest.chars().next().unwrap();
-            if !gray || !braille(ch) { out.push(ch); }
+            // A particle occupies a blank terminal cell. Preserve that cell, especially
+            // the space separating the native prompt marker from its placeholder.
+            out.push(if gray && braille(ch) { ' ' } else { ch });
             i += ch.len_utf8();
         }
         out
