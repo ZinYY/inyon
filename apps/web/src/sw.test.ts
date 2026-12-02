@@ -120,7 +120,7 @@ test('an open app is told the path, and nothing from another site', async () => 
 })
 
 
-test('pushes reach the system when another page is focused, and only the focused target suppresses them', async () => {
+test('pushes reach the system even in the focused target, while duplicate deliveries are ignored', async () => {
   const win = { url: ORIGIN + '/', focused: true, visibilityState: 'visible', focus: async () => {}, postMessage: () => {} }
   const w = worker([], undefined, [win])
   const payload = { title: 'Walk ready', body: 'Enjoy the waterfront.', kind: 'done', tag: 'box:3', href: '/m/box/p/3' }
@@ -130,11 +130,14 @@ test('pushes reach the system when another page is focused, and only the focused
   expect(w.notices).toHaveLength(1)
   win.url = ORIGIN + '/m/box/p/3'
   await w.push({ ...payload, title: 'Already reading this' })
-  expect(w.notices).toHaveLength(1)
+  expect(w.notices).toHaveLength(2)
   win.focused = false
   await w.push({ ...payload, title: 'Chrome is behind another app' })
-  expect(w.notices).toHaveLength(2)
+  expect(w.notices).toHaveLength(3)
   win.focused = true
   await w.push({ ...payload, kind: 'test', title: 'Explicit test' })
-  expect(w.notices).toHaveLength(3)
+  expect(w.notices).toHaveLength(4)
+  await w.push({ ...payload, kind: 'waiting', title: 'Choose a park' })
+  expect(w.notices).toHaveLength(5)
+  expect(w.notices.at(-1)?.options.renotify).toBe(true)
 })

@@ -64,7 +64,6 @@ self.addEventListener('fetch', (e) => {
 // Notifications while Inyon is closed: a hub, or in the web app a paired computer, sends them
 // through the browser's push service (apps/web/src/lib/push.ts). The tag matches the open app's,
 // so a newer one replaces an older one for the same session.
-const APPLE = /iPhone|iPad|Macintosh/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|Firefox/.test(navigator.userAgent)
 self.addEventListener('push', (e) => {
   let p = {}
   try {
@@ -72,11 +71,8 @@ self.addEventListener('push', (e) => {
   } catch {}
   e.waitUntil(
     (async () => {
-      const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-      // Only the focused conversation already shows this reply. Another tab, the overview,
-      // or a Chrome window behind another app must not suppress a system notification.
-      const target = appPath(p.href)
-      if (!APPLE && p.kind !== 'test' && wins.some((w) => w.focused && w.visibilityState === 'visible' && new URL(w.url).pathname === target.pathname && new URL(w.url).searchParams.get('view') !== 'terminal')) return
+      // Focused conversations receive system notifications too. Socket/push duplicates still
+      // share the same tag and notice key below.
       const tag = p.tag || 'inyon'
       const noticeKey = JSON.stringify([p.kind || 'done', p.title || 'Inyon', p.body || ''])
       const old = await self.registration.getNotifications({ tag })

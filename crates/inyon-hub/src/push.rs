@@ -100,16 +100,29 @@ pub async fn push_all(p: Value, send: Option<Sender>, only: Option<&str>) -> usi
 }
 
 /// Every notice the open app gets goes to the browsers too.
-pub fn start_hub_push() {
-    crate::clients::on_notice(|n| {
-        let p = match n {
+fn notice_payload(n: &ServerMsg) -> Option<Value> {
+    Some(match n {
             ServerMsg::Notify { host, pane, kind, title, body, .. } => {
                 let kind = serde_json::to_value(kind).ok().and_then(|k| k.as_str().map(str::to_owned)).unwrap_or_default();
                 payload_for(host, pane, &kind, title, body)
             }
             ServerMsg::PageNotify { host, slug, title, body } => page_payload(host, slug, title, body),
-            _ => return,
-        };
+            ServerMsg::DevinNotify { host, session, title, body } => json!({
+                "title": title, "body": body, "kind": "done", "tag": format!("devin:{host}:{session}"),
+                "href": format!("/m/{}/devin/{}", inyon_core::js::text::encode_uri_component(host), inyon_core::js::text::encode_uri_component(session)),
+            }),
+            ServerMsg::CompanionReply { host, pane, text, error, .. } => {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let body = if units.len() > 240 { format!("{}…", String::from_utf16_lossy(&units[..240]).trim_end()) } else { text.clone() };
+                payload_for(host, pane, if *error == Some(true) { "error" } else { "done" }, "Companion", &body)
+            }
+            _ => return None,
+    })
+}
+
+pub fn start_hub_push() {
+    crate::clients::on_notice(|n| {
+        let Some(p) = notice_payload(n) else { return };
         inyon_core::platform::rt::spawn(async move {
             push_all(p, None, None).await;
         });
@@ -165,6 +178,19 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn native_devin_and_companion_notices_use_the_open_pages_tags_and_links() {
+        let devin = notice_payload(&ServerMsg::DevinNotify { host: "my mac".into(), session: "park".into(), title: "San Diego".into(), body: "Ready".into() }).unwrap();
+        assert_eq!(devin["tag"], "devin:my mac:park");
+        assert_eq!(devin["href"], "/m/my%20mac/devin/park");
+        assert_eq!(devin["kind"], "done");
+        let companion = notice_payload(&ServerMsg::CompanionReply { id:"reply".into(),host:"mac".into(),pane:"%3".into(),text:"word ".repeat(80),error:None,at:1 }).unwrap();
+        assert_eq!(companion["tag"], "mac:%3");
+        assert_eq!(companion["title"], "Companion");
+        assert_eq!(companion["body"], format!("{}…", "word ".repeat(48).trim_end()));
+        assert!(notice_payload(&ServerMsg::Pong).is_none());
+    }
 
     fn browser(n: u32, done: bool) -> Value {
         json!({

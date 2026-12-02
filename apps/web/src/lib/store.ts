@@ -5,7 +5,6 @@ import { splitHostId, tellApart } from './hubs.ts'
 import { haptic } from './haptics.ts'
 import { clearNativeNotification, isNative, nativeNotify, type NotifyAnswers } from './native.ts'
 import { closeBrowserNotification, showBrowserNotification } from './browserNotifications.ts'
-import { routeOf } from './base.ts'
 
 import { settle, PENDING_MS, type PendingMessage } from './pending.ts'
 import { reuse } from './reuse.ts'
@@ -336,6 +335,9 @@ function onMessage(m: Tagged) {
     case 'page.notify':
       pageNotify(m)
       break
+    case 'devin.notify':
+      devinNotify(m)
+      break
     case 'companion.reply':
       companionReply(m)
       break
@@ -346,8 +348,7 @@ function onMessage(m: Tagged) {
 const companionSeen = new Set<string>()
 
 /**
- * The companion agent finished a turn: its reply as a toast unless its chat is open, and as a
- * notification while the phone app is in the background.
+ * The companion agent finished a turn: notify even while its chat is open.
  */
 export function companionReply(m: Extract<ServerMsg, { t: 'companion.reply' }>) {
   if (companionSeen.has(m.id)) return
@@ -355,11 +356,23 @@ export function companionReply(m: Extract<ServerMsg, { t: 'companion.reply' }>) 
   if (companionSeen.size > 50) companionSeen.delete(companionSeen.values().next().value!)
   const href = `/m/${encodeURIComponent(m.host)}/p/${m.pane.replace(/^%/, '')}`
   const body = m.text.length > 240 ? `${m.text.slice(0, 240).trimEnd()}…` : m.text
-  // its chat, not its terminal (?view=terminal), shows the reply already
-  const here = routeOf(location.pathname) === href && new URLSearchParams(location.search).get('view') !== 'terminal' && document.visibilityState === 'visible'
   const agent = allPanes(useStore.getState().hosts).find((r) => r.host.config.id === m.host && r.pane.id === m.pane)?.pane.agent?.kind
-  if (!here) toast({ title: 'Companion', body, tone: m.error ? 'error' : 'info', href, agent })
-  if (document.visibilityState === 'hidden' && isNative()) void nativeNotify('Companion', body, href, notifyTag(m.host, m.pane), 'done')
+  if (!m.error && !useStore.getState().settings.notifyDone) return
+  toast({ title: 'Companion', body, tone: m.error ? 'error' : 'info', href, agent })
+  systemNotice('Companion', body, href, notifyTag(m.host, m.pane), m.error ? 'error' : 'done')
+}
+
+/** Foreground visibility is not a reason to suppress an enabled notification. */
+function systemNotice(title: string, body: string, href: string, tag: string, kind: string) {
+  if (isNative()) void nativeNotify(title, body, href, tag, kind)
+  else void showBrowserNotification(title, body, href, tag, kind)
+}
+
+function devinNotify(m: Extract<ServerMsg, { t: 'devin.notify' }>) {
+  if (!useStore.getState().settings.notifyDone) return
+  const href = `/m/${encodeURIComponent(m.host)}/devin/${encodeURIComponent(m.session)}`
+  toast({ title: m.title, body: m.body, tone: 'success', href, agent: 'devin' })
+  systemNotice(m.title, m.body, href, `devin:${m.host}:${m.session}`, 'done')
 }
 
 /**
@@ -450,17 +463,14 @@ function notify(m: Extract<ServerMsg, { t: 'notify' }>) {
     useStore.setState({ activity: [{ id: Date.now(), at: Date.now(), host: m.host, pane: m.pane, kind, title: m.title, body: m.body, agent: m.agent }, ...useStore.getState().activity].slice(0, 30) })
   }
   if (m.kind === 'done' && !settings.notifyDone) return
-  // don't toast about the conversation you're looking at
-  // its chat, not its terminal (?view=terminal), shows the reply already
-  const here = routeOf(location.pathname) === href && new URLSearchParams(location.search).get('view') !== 'terminal' && document.visibilityState === 'visible' && (isNative() || document.hasFocus())
-  if (!here) toast({ title: m.title, body: m.body, tone: m.kind === 'waiting' || m.kind === 'offline' ? 'warn' : 'success', href, agent: m.agent })
+  toast({ title: m.title, body: m.body, tone: m.kind === 'waiting' || m.kind === 'offline' ? 'warn' : 'success', href, agent: m.agent })
   const tag = notifyTag(m.host, machine ? undefined : m.pane)
   // two short pulses when an agent needs you or finishes, once per prompt; a buzz for a lost machine
   if (document.visibilityState === 'visible') {
     if ((m.kind === 'waiting' || m.kind === 'done') && buzzOnce(tag, m.kind)) haptic('success')
-    else if (m.kind === 'offline' && !here) haptic('warning')
+    else if (m.kind === 'offline') haptic('warning')
   }
-  if (document.visibilityState === 'hidden' && isNative()) {
+  if (isNative()) {
     if (m.kind !== 'waiting') {
       asking.delete(tag)
       void nativeNotify(m.title, m.body, href, tag, m.kind)
@@ -474,7 +484,7 @@ function notify(m: Extract<ServerMsg, { t: 'notify' }>) {
     }, ANSWERS_WAIT_MS)
     return
   }
-  if (!here && !isNative() && 'Notification' in window && Notification.permission === 'granted') {
+  if ('Notification' in window && Notification.permission === 'granted') {
     if (m.kind === 'waiting') asking.set(tag, { host: m.host, pane: m.pane })
     else asking.delete(tag)
     void showBrowserNotification(m.title, m.body, href, tag, m.kind)
@@ -482,19 +492,15 @@ function notify(m: Extract<ServerMsg, { t: 'notify' }>) {
 }
 
 /**
- * A page's board moved on: a toast unless that page is on screen, and a notification while the
- * app is hidden. One per page; the next replaces it.
+ * A page's board moved on: a toast and system notice, including on the page itself.
+ * One per page; the next replaces it.
  */
 function pageNotify(m: Extract<ServerMsg, { t: 'page.notify' }>) {
   if (!useStore.getState().settings.notifyPages) return
   const href = `/pages/${encodeURIComponent(m.host)}/${m.slug}`
   const tag = `page:${m.host}/${m.slug}`
-  if (document.visibilityState === 'visible' && (isNative() || document.hasFocus())) {
-    if (routeOf(location.pathname) !== href) toast({ title: m.title, body: m.body, tone: 'success', href })
-    return
-  }
-  if (isNative()) return void nativeNotify(m.title, m.body, href, tag, 'page')
-  if ('Notification' in window && Notification.permission === 'granted') void showBrowserNotification(m.title, m.body, href, tag, 'page')
+  if (document.visibilityState === 'visible') toast({ title: m.title, body: m.body, tone: 'success', href })
+  systemNotice(m.title, m.body, href, tag, 'page')
 }
 
 socket.on(onMessage)
