@@ -1183,7 +1183,7 @@ fn a_numbered_list_in_a_text_only_answer_is_not_a_choice_menu() {
 
 #[test]
 fn codex_startup_particles_do_not_become_a_chat_draft() {
-    let frames: Vec<Vec<String>> = serde_json::from_str(include_str!("../../../../fixtures/screens/codex/startup-particle-frames.json")).unwrap();
+    let frames: Vec<Vec<String>> = serde_json::from_str(include_str!("../../../../fixtures/animations/codex-startup-particles.json")).unwrap();
     assert!(frames.len() > 10);
     assert!(frames.iter().any(|f| !unstyle(&f[0]).ghost), "the particles defeat the old whole-row dim check");
     for frame in frames {

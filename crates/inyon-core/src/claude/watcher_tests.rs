@@ -1485,7 +1485,7 @@ fn codex_startup_animation_clears_a_stale_terminal_draft_and_never_reintroduces_
         w.subscribe(phone.clone());
         let stale = "Ask Codex to do anything \u{2801}\u{2802}".to_owned();
         set_draft(KEY, Some(Draft { text: stale.clone(), source: DraftSource::Terminal, at: 1.0, mirrored: Some(stale) }));
-        let frames: Vec<Vec<String>> = serde_json::from_str(include_str!("../../../../fixtures/screens/codex/startup-particle-frames.json")).unwrap();
+        let frames: Vec<Vec<String>> = serde_json::from_str(include_str!("../../../../fixtures/animations/codex-startup-particles.json")).unwrap();
         for frame in frames {
             w.st.borrow_mut().screen = crate::claude::screen::parse_screen(&frame, Some(200), AgentKind::Codex);
             w.sync_draft_from_screen();
