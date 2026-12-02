@@ -1487,7 +1487,7 @@ fn codex_startup_animation_clears_a_stale_terminal_draft_and_never_reintroduces_
         set_draft(KEY, Some(Draft { text: stale.clone(), source: DraftSource::Terminal, at: 1.0, mirrored: Some(stale) }));
         let frames: Vec<Vec<String>> = serde_json::from_str(include_str!("../../../../fixtures/screens/codex/startup-particle-frames.json")).unwrap();
         for frame in frames {
-            w.st.borrow_mut().screen = super::screen::parse_screen(&frame, Some(200), AgentKind::Codex);
+            w.st.borrow_mut().screen = crate::claude::screen::parse_screen(&frame, Some(200), AgentKind::Codex);
             w.sync_draft_from_screen();
             assert_eq!(get_draft(KEY), None);
         }
