@@ -311,6 +311,9 @@ fn a_turn_that_ends_with_agents_still_running_is_reported_finished_once_they_are
     run(|| async {
         const ID: &str = "bg-test";
         let rt = runtime(ID, one_pane(ID, "working", None));
+        let mut p = mode_probe(5000.0);
+        p.keys_at.insert("%1".into(), 4999.0);
+        rt.borrow_mut().probe = Some(Rc::new(RefCell::new(p)));
         let (got, off) = notifications(ID);
         let me = registry();
         // the grace after the last agent is gone, shortened for the test
@@ -402,37 +405,37 @@ fn the_companions_turn_ends_as_its_own_event_even_when_typed_at_in_tmux() {
 }
 
 #[test]
-fn no_finished_notice_while_someone_types_at_that_pane_in_tmux() {
+fn recent_terminal_input_does_not_suppress_completion_or_waiting_notifications() {
     run(|| async {
         const ID: &str = "typing-test";
-        let rt = runtime(ID, one_pane(ID, "working", None));
         let (got, off) = notifications(ID);
         let me = registry();
-        let typed = |ago: f64, pane: &str| {
+        for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity] {
+            got.borrow_mut().clear();
+            let state = |agent: &str| {
+                let mut s = one_pane(ID, agent, None);
+                s.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().kind = kind;
+                s
+            };
+            let rt = runtime(ID, state("working"));
             let mut p = mode_probe(5000.0);
-            p.keys_at.insert(pane.to_owned(), 5000.0 - ago);
+            p.keys_at.insert("%1".into(), 4999.0);
             rt.borrow_mut().probe = Some(Rc::new(RefCell::new(p)));
-        };
-        let step = |agent: &str| {
-            let prev = rt.borrow().state.clone();
-            rt.borrow_mut().state = one_pane(ID, agent, None);
-            me.diff_notify(&rt, &prev);
-        };
-        // a key 20 s ago in a client on this pane: they watched it finish
-        typed(20.0, "%1");
-        step("idle");
-        assert!(got.borrow().is_empty());
-        // a question still comes through
-        step("waiting");
-        assert_eq!(*got.borrow(), ["waiting"]);
-        // the last key two minutes ago, or keys on another pane: announced as before
-        step("working");
-        typed(120.0, "%1");
-        step("idle");
-        step("working");
-        typed(5.0, "%2");
-        step("idle");
-        assert_eq!(*got.borrow(), ["waiting", "done", "done"]);
+            let step = |agent: &str| {
+                let prev = rt.borrow().state.clone();
+                rt.borrow_mut().state = state(agent);
+                me.diff_notify(&rt, &prev);
+            };
+            step("idle");
+            assert_eq!(*got.borrow(), ["done"], "{kind:?}: a short reply must notify");
+            step("idle");
+            assert_eq!(*got.borrow(), ["done"], "idle refresh must not duplicate");
+            step("working");
+            step("waiting");
+            step("working");
+            step("idle");
+            assert_eq!(*got.borrow(), ["done", "waiting", "done"], "{kind:?}: every turn notifies");
+        }
         off();
     });
 }
