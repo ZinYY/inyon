@@ -625,8 +625,28 @@ mod antigravity_cli {
     fn idle() {
         assert_eq!(
             serde_json::to_value(agy(&cap("idle"))).unwrap(),
-            json!({ "working": false, "width": 150, "model": "Gemini 3.8 Flash", "effort": "high", "mode": "default", "inputVisible": true })
+            json!({ "working": false, "width": 150, "model": "Gemini 3.8 Flash", "effort": "high", "mode": "default", "inputVisible": true, "background": null })
         );
+    }
+
+    #[test]
+    fn a_visible_agy_footer_clears_finished_background_work() {
+        use crate::hosts::registry::background_after;
+        let old = Some((7, Some("1 background task")));
+        for suffix in ["", " · 0 task(s) · /tasks"] {
+            let s = agy(&screen(&format!("San Diego checklist ready.\n────────────────────\n>\n────────────────────\n? for shortcuts    auto · Gemini 4 Neon · high{suffix}\n")));
+            assert!(!s.working);
+            assert_eq!(s.background, Some(None));
+            assert_eq!(background_after(s.background.as_ref().map(|b| b.as_deref()), old, 7), None);
+        }
+        // An idle main turn may still have a real background shell.
+        let running = agy(&screen("────────────────────\n>\n────────────────────\nauto · Gemini 4 Neon · high · 2 task(s) · /tasks"));
+        assert!(!running.working);
+        assert_eq!(background_after(running.background.as_ref().map(|b| b.as_deref()), old, 7).as_deref(), Some("2 background tasks"));
+        // Opening a picker hides the footer; it does not finish running work.
+        let hidden = agy(&cap("rewind"));
+        assert_eq!(hidden.background, None);
+        assert_eq!(background_after(hidden.background.as_ref().map(|b| b.as_deref()), old, 7).as_deref(), Some("1 background task"));
     }
 
     /// working: the spinner above the box, not the footer

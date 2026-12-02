@@ -960,6 +960,9 @@ fn parse_antigravity(raw: &[String], pane_width: Option<u32>) -> ScreenState {
     if let Some(foot) = last_line.and_then(|l| AGY_FOOTER!().captures(l)) {
         state.model = Some(foot[1].to_owned());
         state.effort = Some(foot[2].to_owned());
+        // A visible footer without a task count means all background tasks ended.
+        // None is reserved for a hidden footer, where the registry keeps its last count.
+        state.background = Some(None);
     }
     // "· 1 task(s) · /tasks" after the effort: shells agy left running, which die with it
     if let Some(tasks) = last_line.and_then(|l| re!(r" · (\d+) task\(s\) · \/tasks\s*$").captures(l)) {
