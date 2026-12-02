@@ -491,6 +491,8 @@ export class HubConn {
       case 'notify':
       case 'companion.reply':
       case 'page.notify':
+      case 'devin.status':
+      case 'devin.notify':
         return { ...m, host: name(m.host) }
       case 'term.exit':
         this.terms.delete(m.id)

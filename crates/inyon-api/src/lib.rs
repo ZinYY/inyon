@@ -6,6 +6,7 @@
 pub mod body;
 pub mod clients;
 mod notifications;
+mod devin_status;
 pub mod core_routes;
 pub mod http;
 pub mod multipart;

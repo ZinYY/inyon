@@ -861,6 +861,16 @@ export interface Organize {
   sleep?: SleepRule[]
 }
 
+export interface DevinActivity {
+  id: string
+  title: string
+  state: AgentState
+  updated: number
+  pane: string | null
+  completion: string | null
+  body: string | null
+}
+
 // ---------- WebSocket protocol ----------
 
 export type ClientMsg =
@@ -900,6 +910,8 @@ export type ServerMsg =
   | { t: 'notify'; host: string; pane: string; kind: 'waiting' | 'done' | 'offline' | 'online'; title: string; body: string; agent?: AgentKind }
   /** a page's progress board moved on: a task on it is done (from 0.22.4) */
   | { t: 'page.notify'; host: string; slug: string; title: string; body: string }
+  | { t: 'devin.status'; host: string; online: boolean; sessions: DevinActivity[] }
+  | { t: 'devin.notify'; host: string; session: string; title: string; body: string }
   | { t: 'notification.event'; cursor: string; at: number; replay: boolean; event: ServerMsg }
   | { t: 'notification.sync'; cursor: string; gap: boolean }
   | { t: 'pong' }

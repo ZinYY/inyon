@@ -75,3 +75,11 @@ Native summary nodes also link to the previous conversation head through
 `summarized_from`. History follows that chain as well as copied-node compaction
 links, so summarizing context does not hide older saved turns. Only explicit
 links within the selected session are followed; unrelated forks are excluded.
+
+## Passive Mac activity and Android notifications
+
+The Hub starts one read-only status observer through each connected Mac's existing SSH/node transport, including Macs added later. It observes the native session database and process/pane identities, without attaching to a terminal, force-opening sessions, installing hooks, changing ACP configuration or sending input. Missing Devin stores are rechecked slowly. SSH stdin EOF stops the observer, and disconnected/stalled observers are marked unavailable and retried.
+
+Active owners are checked every two seconds, inactive stores every ten seconds, and absent stores every thirty seconds. The observer opens SQLite in read-only/query-only mode, uses short bounded read transactions and follows only selected branch tails. Unchanged records are cached; only changed status snapshots and a thirty-second heartbeat cross SSH. No terminal output or full history is streamed. Discovery is bounded to 512 recent sessions plus all live owners.
+
+A final assistant stop/end-turn with no tool calls is completed. Unfinished work with a live native owner is working; vanished owners, malformed records and missing evidence are unknown, never successful completion. The Hub persists completion message identities per machine/session: first discovery does not announce old history, ownership handoffs do not count twice, and newly completed turns use the existing resumable notification journal. Android merges these sessions into the active count, replaces corresponding terminal-based Devin entries, and opens completion notifications at the native conversation route.

@@ -36,7 +36,7 @@ fn save(j: &Journal) {
     if let Err(e) = kv::set(KEY, j) { console::error(&format!("notification history: {e}")); }
 }
 pub(crate) fn is_notice(m: &ServerMsg) -> bool {
-    matches!(m, ServerMsg::Notify { .. } | ServerMsg::PageNotify { .. } | ServerMsg::CompanionReply { .. })
+    matches!(m, ServerMsg::Notify { .. } | ServerMsg::PageNotify { .. } | ServerMsg::CompanionReply { .. } | ServerMsg::DevinNotify { .. })
 }
 pub(crate) fn record(msg: &ServerMsg) -> Option<Event> {
     if !is_notice(msg) { return None; }
@@ -44,7 +44,7 @@ pub(crate) fn record(msg: &ServerMsg) -> Option<Event> {
     // A notification is an excerpt, never an unbounded conversation cache.
     fn clip(s: &mut String) { *s = s.chars().take(2048).collect(); }
     match &mut event {
-        ServerMsg::Notify { title, body, .. } | ServerMsg::PageNotify { title, body, .. } => { clip(title); clip(body); }
+        ServerMsg::Notify { title, body, .. } | ServerMsg::PageNotify { title, body, .. } | ServerMsg::DevinNotify { title, body, .. } => { clip(title); clip(body); }
         ServerMsg::CompanionReply { text, .. } => clip(text),
         _ => unreachable!(),
     }

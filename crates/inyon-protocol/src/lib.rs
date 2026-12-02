@@ -139,6 +139,7 @@ macro_rules! with_types {
             SavedPrompt,
             SleepRule,
             Organize,
+            DevinActivity,
             ServerMsg,
             // v2.rs (/ws2)
             Zip,

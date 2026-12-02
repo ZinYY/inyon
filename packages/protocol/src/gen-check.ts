@@ -40,6 +40,7 @@ export type Checks = [
   Check<Same<G.MachineKind, H.MachineKind>>,
   Check<Same<G.AccountLimits, H.AccountLimits>>,
   Check<Same<G.HostState, H.HostState>>,
+  Check<Same<G.DevinActivity, H.DevinActivity>>,
   Check<Same<G.AssistantBlock, H.AssistantBlock>>,
   Check<Same<G.ToolResultMeta, H.ToolResultMeta>>,
   Check<Same<G.ChatItem, H.ChatItem>>,

@@ -213,6 +213,7 @@ fn organize_changed() {
 
 /// Sends the registry's overview and notifications on to the apps (core.ts's `registry.on`).
 pub fn listen() {
+    crate::devin_status::start();
     organize::on_event(|e| match e {
         organize::Event::Changed => organize_changed(),
         // a snooze that asked for a notice is over
@@ -245,6 +246,7 @@ pub fn listen() {
             }
         }
         RegistryEvent::Notify { host, pane, kind, title, body, agent } => {
+            if *kind == Kind::Done && *agent == Some(inyon_protocol::AgentKind::Devin) && crate::devin_status::owns(host) { return; }
             let sent = Rc::new(Cell::new(false));
             let n = {
                 let (host, pane, title, agent, kind) = (host.clone(), pane.clone(), title.clone(), *agent, *kind);
@@ -362,6 +364,7 @@ pub fn client_message(c: &ClientRef, text: &str) {
             let hosts = registry().overview();
             *c.sent_key.borrow_mut() = quiet_key(&hosts);
             c.send(&overview_msg(hosts));
+            for message in crate::devin_status::snapshots() { c.send(&message); }
             watched_changed();
         }
         // the app went to the background (on: true) or came back
