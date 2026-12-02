@@ -25,7 +25,7 @@ use super::driving::{is_driving, start_driving};
 use super::screen_reply::{carry_on, codex_reply, continued_screen_reply, reads_reply, unrecorded};
 use super::transcript::{load_meta, new_meta, normalize, save_meta, with_seq, TranscriptMeta};
 use super::transcript_tail::{codex_meta_command, meta_command, parse_size, range_command, size_command, tail_command, TranscriptReader};
-use crate::agents::antigravity::AntigravityDoc;
+use crate::agents::antigravity::{agy_tail_command, AntigravityDoc};
 use crate::agents::codex::{codex_history, normalize_codex};
 use crate::agents::codex_live::{codex_live_command, codex_thread_id, CodexLiveState};
 use crate::agents::copilot::normalize_copilot;
@@ -1690,8 +1690,10 @@ impl ChatWatcher {
         });
         let doc = Rc::new(RefCell::new(doc));
         let me = self.me.clone();
+        let command = if path.contains("/.gemini/antigravity-cli/brain/") { agy_tail_command(path) }
+            else { format!("exec tail -c +1 -F {} 2>/dev/null", shq(path)) };
         let stream = host.stream(
-            &format!("exec tail -c +1 -F {} 2>/dev/null", shq(path)),
+            &command,
             move |line| {
                 let Some(w) = me.upgrade() else { return };
                 if gen != w.st.borrow().generation {

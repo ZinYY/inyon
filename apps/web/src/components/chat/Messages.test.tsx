@@ -86,3 +86,18 @@ test('folded previews bound line count and do not split a Unicode character', ()
   expect(messagePreview('line\n'.repeat(50)).split('\n')).toHaveLength(18)
   expect(messagePreview('x'.repeat(1199) + '😀tail')).toBe('x'.repeat(1199))
 })
+
+
+test('a completed agy turn uses the shared hover time and worked footer', () => {
+  const reply = item.text('Enjoy the San Diego waterfront.')
+  const [open] = buildRows([reply])
+  const [done] = buildRows([reply, item.end(1108000)])
+  if (open.type !== 'assistant' || done.type !== 'assistant') throw new Error('not a reply')
+  const view = render(<AssistantTurn row={open} live={true} />)
+  expect(screen.queryByText(/worked/)).toBeNull()
+  view.rerender(<AssistantTurn row={done} live={false} />)
+  const footer = screen.getByText('· worked 18m 28s').parentElement!
+  expect(footer.className).toContain('group-hover:opacity-100')
+  expect(footer.className).toContain('group-focus-within:opacity-100')
+  expect(footer.textContent).toMatch(/\d{2}:\d{2}.*worked 18m 28s/)
+})

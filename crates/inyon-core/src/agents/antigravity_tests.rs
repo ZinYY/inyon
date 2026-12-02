@@ -134,7 +134,7 @@ mod antigravity_doc {
         }
         let mut meta = new_meta();
         let items = doc.items(&mut meta);
-        assert_eq!(kinds(&items), ["user", "assistant", "assistant", "tool_result", "assistant", "user", "assistant", "tool_result"]);
+        assert_eq!(kinds(&items), ["user", "assistant", "assistant", "tool_result", "assistant", "turn_end", "user", "assistant", "tool_result"]);
         assert_match(&items[0], json!({ "kind": "user", "text": "Run `date +%Y` and tell me the output." }));
         assert_match(&items[1], json!({ "block": { "type": "thinking", "text": "Run it." } }));
         assert_match(
@@ -143,9 +143,9 @@ mod antigravity_doc {
         );
         assert_match(&items[3], json!({ "toolUseId": "s1:0", "isError": false, "text": "The command exited with code 0.\nOutput:\n2026", "meta": { "stdout": "2026" } }));
         // the system notice in between doesn't take the result's place
-        assert_match(&items[7], json!({ "toolUseId": "s5:0", "isError": true }));
+        assert_match(&items[8], json!({ "toolUseId": "s5:0", "isError": true }));
         let seqs: Vec<u64> = serde_json::to_value(&items).unwrap().as_array().unwrap().iter().map(|i| i["seq"].as_u64().unwrap()).collect();
-        assert_eq!(seqs, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(seqs, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(meta.model.as_deref(), Some("Gemini 3.8 Flash (High)"));
         assert_eq!(meta.stats.context_tokens, Some(Num(12400.0)));
         assert_eq!(meta.stats.turns, 1);
@@ -383,4 +383,31 @@ fn an_empty_conversation_id_checks_nothing() {
     let pane = IndexMap::from([("%7".to_owned(), AgyStatusPane { ts: 1000.0, data: json!({ "conversation_id": "c1" }) })]);
     assert!(agy_status(&pane, None, "%7", 990.0, Some("")).is_some());
     assert!(agy_status(&pane, None, "%7", 990.0, Some("c2")).is_none());
+}
+
+#[test]
+fn finished_agy_replies_close_once_and_use_native_completion_time() {
+    let mut doc = AntigravityDoc::new();
+    doc.apply(&json!({"step_index":0,"type":"USER_INPUT","created_at":"2026-12-01T12:00:00Z","content":"Suggest a San Diego walk."}));
+    doc.apply(&json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-01T12:00:01Z","content":"Checking the route.",
+        "tool_calls":[{"name":"search_web","args":{"query":"San Diego waterfront"}}]}));
+    let mut reply = json!({"step_index":3,"type":"PLANNER_RESPONSE","status":"RUNNING","created_at":"2026-12-01T12:00:10Z","content":"Walk along the bay."});
+    doc.apply(&reply);
+    assert!(!kinds(&doc.items(&mut new_meta())).contains(&"turn_end".into()));
+    reply["status"] = json!("DONE");
+    reply["inyon_completed_at"] = json!("2026-12-01T12:00:25.500Z");
+    doc.apply(&reply);
+    doc.apply(&reply);
+    let items = doc.items(&mut new_meta());
+    let ends: Vec<_> = items.iter().filter(|i| matches!(i, ChatItem::TurnEnd { .. })).collect();
+    assert_eq!(ends.len(), 1);
+    assert_match(ends[0], json!({"uuid":"s3:end","durationMs":25500}));
+    // A background follow-up must not count the idle gap as work.
+    doc.apply(&json!({"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-01T13:00:00Z",
+        "inyon_completed_at":"2026-12-01T13:00:03Z","content":"The route check finished."}));
+    assert_match(doc.items(&mut new_meta()).last().unwrap(), json!({"kind":"turn_end","durationMs":3000}));
+    // Old logs still get the footer, but never a fabricated duration.
+    doc.apply(&json!({"step_index":5,"type":"USER_INPUT","created_at":"2026-12-01T14:00:00Z","content":"Thank you."}));
+    doc.apply(&json!({"step_index":6,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-01T14:00:01Z","content":"Enjoy your walk."}));
+    assert_match(doc.items(&mut new_meta()).last().unwrap(), json!({"kind":"turn_end","durationMs":0}));
 }

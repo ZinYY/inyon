@@ -21,7 +21,12 @@ use crate::js::json::{self, obj, s, value_string, Js};
 use crate::js::{date, js_round, JsStr};
 use crate::re;
 use crate::tmux::tmux::AgyStatusPane;
-use crate::hosts::host::{ExecOptions, Host};
+use crate::hosts::host::{shq, ExecOptions, Host};
+
+pub fn agy_tail_command(path: &str) -> String {
+    format!("if command -v python3 >/dev/null 2>&1; then exec python3 -u -c {} {}; else exec tail -c +1 -F {} 2>/dev/null; fi",
+        shq(include_str!("antigravity_timing.py")), shq(path), shq(path))
+}
 
 pub fn agy_transcript(home: &str, id: &str, full: bool) -> String {
     let name = if full { "transcript_full.jsonl" } else { "transcript.jsonl" };
@@ -189,6 +194,7 @@ impl AntigravityDoc {
         meta.goal = None;
         meta.tasks.clear();
         let mut calls: HashMap<String, ToolCall> = HashMap::new();
+        let mut turn_started = None;
         for (idx, step) in &self.steps {
             let s = Some(step);
             let content = s.at("content").str().unwrap_or("");
@@ -199,6 +205,7 @@ impl AntigravityDoc {
             }
             let kind = s.at("type").str();
             if kind == Some("USER_INPUT") {
+                turn_started = timestamp.is_finite().then_some(timestamp);
                 if let Some(m) = re!(r"`Model Selection` from .*? to (.+?)\. ").captures(content) {
                     meta.model = Some(m[1].to_owned());
                 }
@@ -215,6 +222,9 @@ impl AntigravityDoc {
                 continue;
             }
             if kind == Some("PLANNER_RESPONSE") {
+                if turn_started.is_none() && timestamp.is_finite() {
+                    turn_started = Some(timestamp);
+                }
                 let msg_id = format!("s{idx}");
                 if let Some(t) = s.at("thinking").str().map(JsStr::jtrim).filter(|t| !t.is_empty()) {
                     out.push(base.with_uuid(format!("{msg_id}:t")).assistant(&msg_id, meta.model.clone(), thinking_block(t)));
@@ -225,11 +235,11 @@ impl AntigravityDoc {
                 if !text.is_empty() {
                     out.push(base.with_uuid(format!("{msg_id}:x")).assistant(&msg_id, meta.model.clone(), text_block(text)));
                 }
-                if let Some(goal) = meta.goal.as_mut().filter(|g| done && !g.met) {
+                let goal_done = if let Some(goal) = meta.goal.as_mut().filter(|g| done && !g.met) {
                     goal.met = true;
                     goal.ts = base.ts.clone();
-                    out.push(base.with_uuid(format!("{msg_id}:g")).goal(goal.condition.clone(), true, None, None));
-                }
+                    Some(base.with_uuid(format!("{msg_id}:g")).goal(goal.condition.clone(), true, None, None))
+                } else { None };
                 let tool_calls = s.at("tool_calls").arr().map(Vec::as_slice).unwrap_or_default();
                 for (n, tc) in tool_calls.iter().enumerate() {
                     let tc = Some(tc);
@@ -255,7 +265,15 @@ impl AntigravityDoc {
                 };
                 if !content.jtrim().is_empty() && !has_calls {
                     meta.stats.turns += 1;
+                    if s.at("status").str() == Some("DONE") {
+                        let ended = date::parse(s.at("inyon_completed_at").str().unwrap_or(""));
+                        let duration = turn_started.filter(|start| ended.is_finite() && ended >= *start)
+                            .map_or(0.0, |start| ended - start);
+                        out.push(base.with_uuid(format!("{msg_id}:end")).turn_end(duration));
+                        turn_started = None;
+                    }
                 }
+                if let Some(goal) = goal_done { out.push(goal); }
                 continue;
             }
             // notices agy injects for the model (restarts, reminders) are not tool output, but one
