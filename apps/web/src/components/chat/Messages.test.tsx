@@ -99,5 +99,5 @@ test('a completed agy turn uses the shared hover time and worked footer', () => 
   const footer = screen.getByText('· worked 18m 28s').parentElement!
   expect(footer.className).toContain('group-hover:opacity-100')
   expect(footer.className).toContain('group-focus-within:opacity-100')
-  expect(footer.textContent).toMatch(/\d{2}:\d{2}.*worked 18m 28s/)
+  expect(footer.textContent).toMatch(/\d{1,2}:\d{2}.*worked 18m 28s/)
 })

@@ -24,7 +24,7 @@ use crate::tmux::tmux::AgyStatusPane;
 use crate::hosts::host::{shq, ExecOptions, Host};
 
 pub fn agy_tail_command(path: &str) -> String {
-    format!("if command -v python3 >/dev/null 2>&1; then exec python3 -u -c {} {}; else exec tail -c +1 -F {} 2>/dev/null; fi",
+    format!("if python3 -c 'import sqlite3' >/dev/null 2>&1; then exec python3 -u -c {} {}; else exec tail -c +1 -F {} 2>/dev/null; fi",
         shq(include_str!("antigravity_timing.py")), shq(path), shq(path))
 }
 
