@@ -61,7 +61,7 @@ export interface Settings {
   notifyPages: boolean
   sidePanel: boolean
   haptics: boolean
-  /** chat: every tool call and background job as its own row ('all'), or long runs folded ('compact') */
+  /** chat: individual steps ('all'), or one collapsed work group between text replies ('compact') */
   toolDetail: 'all' | 'compact'
 }
 
@@ -76,7 +76,7 @@ const defaults: Settings = {
   notifyPages: true,
   sidePanel: true,
   haptics: true,
-  toolDetail: 'all',
+  toolDetail: 'compact',
 }
 
 function loadSettings(): Settings {

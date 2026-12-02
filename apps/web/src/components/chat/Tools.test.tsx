@@ -5,6 +5,7 @@ import { ToolRow } from './Tools.tsx'
 import { AssistantTurn, CommandRow } from './Messages.tsx'
 import { buildRows } from '../../lib/chat.ts'
 import { item } from '../../test/fixtures.ts'
+import { useStore } from '../../lib/store.ts'
 
 const call = { id: 'b1', name: 'Bash', input: { command: 'ls' }, result: { kind: 'tool_result', seq: 2, uuid: 'r', ts: '', toolUseId: 'b1', isError: false, text: 'total 0' } as any }
 
@@ -29,6 +30,7 @@ describe('a tool row', () => {
   })
 
   test('a step that joins a reply already on screen comes in rising; the ones drawn with it hold still', () => {
+    useStore.getState().setSettings({ toolDetail: 'all' })
     const turn = (items: Parameters<typeof buildRows>[0]) => {
       const [row] = buildRows(items)
       if (row.type !== 'assistant') throw new Error('not a turn')

@@ -84,6 +84,9 @@ describe('Settings keeps what you type while live data flows', () => {
   test('appearance settings apply at once', async () => {
     const user = userEvent.setup()
     await render(page())
+    expect(useStore.getState().settings.toolDetail).toBe('compact')
+    await user.click(screen.getByText('Everything'))
+    expect(useStore.getState().settings.toolDetail).toBe('all')
     await user.click(screen.getByText('Compact'))
     expect(useStore.getState().settings.toolDetail).toBe('compact')
   })

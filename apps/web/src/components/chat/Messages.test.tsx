@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from 'bun:test'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { AssistantTurn, PendingBubble, QueuedBubble, UserMessage, messagePreview, uploadName, WorkingIndicator } from './Messages.tsx'
 import { ChatHost } from './agent.ts'
 import { usePages, type Page } from '../../lib/pages.ts'
 import { buildRows } from '../../lib/chat.ts'
 import { item } from '../../test/fixtures.ts'
+import { useStore } from '../../lib/store.ts'
+import { ChatAgent } from './agent.ts'
 
 test("an upload's chip shows the name it was picked with", () => {
   expect(uploadName('/home/me/.inyon/uploads/2026-10-13/d09c14d4-62c/184807-76855d-inyon-test.txt')).toBe('inyon-test.txt')
@@ -100,4 +102,80 @@ test('a completed agy turn uses the shared hover time and worked footer', () => 
   expect(footer.className).toContain('group-hover:opacity-100')
   expect(footer.className).toContain('group-focus-within:opacity-100')
   expect(footer.textContent).toMatch(/\d{1,2}:\d{2}.*worked 18m 28s/)
+})
+
+
+for (const agent of ['codex', 'antigravity', 'claude'] as const) {
+  test(`${agent}: compact groups interleaved thinking and tools between visible replies`, () => {
+    expect(useStore.getState().settings.toolDetail).toBe('compact')
+    const records = [item.text('I will check the waterfront route.'), item.thinking('Compare nearby paths.'),
+      item.tool('walk1', 'Bash', { command: 'date -u' }), item.result('walk1', '12:34 UTC'),
+      item.thinking('Allow time for the bay breeze.'), item.tool('walk2', 'Read', { file_path: '/tmp/waterfront.txt' }),
+      item.result('walk2', 'A sheltered path.'), item.text('Try the Embarcadero.'), item.end(12000)]
+    const [row] = buildRows(records)
+    if (row.type !== 'assistant') throw new Error('not a reply')
+    const { container } = render(<ChatAgent.Provider value={agent}><AssistantTurn row={row} live={false} anchorParts /></ChatAgent.Provider>)
+    expect(screen.getByText('I will check the waterfront route.')).toBeTruthy()
+    expect(screen.getByText('Try the Embarcadero.')).toBeTruthy()
+    expect(container.querySelectorAll('[data-work-group]')).toHaveLength(1)
+    expect(container.querySelector('[data-work-details]')).toBeNull()
+    expect(screen.queryByText('Compare nearby paths.')).toBeNull()
+    const summary = screen.getByRole('button', { name: 'Thinking · Ran 2 tools' })
+    fireEvent.click(summary)
+    expect(summary.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('Compare nearby paths.')).toBeTruthy()
+    expect(screen.getByText('Allow time for the bay breeze.')).toBeTruthy()
+    expect(container.querySelectorAll('[data-work-details] .rounded-xl.border')).toHaveLength(2)
+    fireEvent.click(summary)
+    expect(container.querySelector('[data-work-details]')).toBeNull()
+    expect(container.querySelectorAll('[data-chat-anchor]')).toHaveLength(3)
+  })
+}
+
+test('a single tool folds; expanding keeps every step as live work arrives', () => {
+  const first = [item.tool('route1', 'Bash', { command: 'date -u' })]
+  const turn = (items: Parameters<typeof buildRows>[0]) => {
+    const [row] = buildRows(items)
+    if (row.type !== 'assistant') throw new Error('not a reply')
+    return <AssistantTurn row={row} live />
+  }
+  const view = render(turn(first))
+  const summary = screen.getByRole('button', { name: 'Running 1 tool…' })
+  fireEvent.click(summary)
+  const more = [...first, item.result('route1'), item.thinking('Choose a short walk.'),
+    ...Array.from({ length: 8 }, (_, n) => item.tool(`route${n + 2}`, 'Read', { file_path: `/tmp/walk-${n}.txt` }))]
+  view.rerender(turn(more))
+  expect(view.container.querySelectorAll('[data-work-group]')).toHaveLength(1)
+  expect(screen.getByRole('button', { name: 'Thinking · Running 9 tools…' }).getAttribute('aria-expanded')).toBe('true')
+  expect(view.container.querySelectorAll('[data-work-details] .rounded-xl.border')).toHaveLength(9)
+  view.rerender(turn([...more, item.text('The route is ready.'), item.end(20000)]))
+  expect(screen.getByRole('button', { name: 'Thinking · Ran 9 tools' }).getAttribute('aria-expanded')).toBe('true')
+  expect(screen.getByText('The route is ready.')).toBeTruthy()
+})
+
+test('compact keeps questions visible and Everything restores separate work rows', () => {
+  const [row] = buildRows([item.thinking('Compare the paths.'), item.tool('q1', 'AskUserQuestion', {
+    questions: [{ question: 'Do you prefer the bay or the beach?', options: [{ label: 'Bay' }, { label: 'Beach' }] }],
+  }), item.tool('t1'), item.text('I can help with either.')])
+  if (row.type !== 'assistant') throw new Error('not a reply')
+  const view = render(<AssistantTurn row={row} live />)
+  expect(screen.getByText('Do you prefer the bay or the beach?')).toBeTruthy()
+  expect(view.container.querySelectorAll('[data-work-group]')).toHaveLength(2)
+  act(() => useStore.getState().setSettings({ toolDetail: 'all' }))
+  expect(view.container.querySelectorAll('[data-work-group]')).toHaveLength(0)
+  expect(screen.getByText('Thinking')).toBeTruthy()
+  expect(view.container.querySelectorAll('.rounded-xl.border')).toHaveLength(1)
+})
+
+
+test('a long collapsed work group mounts no thinking or tool bodies', () => {
+  const [row] = buildRows([item.thinking('A long route analysis. '.repeat(10000)),
+    ...Array.from({ length: 100 }, (_, n) => item.tool(`long-${n}`, 'Read', { file_path: `/tmp/route-${n}.txt` })),
+    item.text('Enjoy the waterfront.'), item.end(20000)])
+  if (row.type !== 'assistant') throw new Error('not a reply')
+  const { container } = render(<AssistantTurn row={row} live={false} />)
+  expect(container.querySelectorAll('[data-work-group]')).toHaveLength(1)
+  expect(container.querySelectorAll('.rounded-xl.border')).toHaveLength(0)
+  expect(container.textContent!.length).toBeLessThan(250)
+  expect(screen.getByRole('button', { name: 'Thinking · Ran 100 tools' })).toBeTruthy()
 })

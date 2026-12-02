@@ -456,7 +456,7 @@ export function Settings() {
             <Row label="Reply font" hint="Auto uses each agent's own: serif for Claude, sans for Codex, mono for OpenCode.">
               <Segmented size="sm" value={settings.replyFont} onChange={(replyFont) => set({ replyFont })} options={[{ v: 'auto', label: 'Auto' }, { v: 'serif', label: 'Serif' }, { v: 'sans', label: 'Sans' }, { v: 'mono', label: 'Mono' }]} />
             </Row>
-            <Row label="Tool calls in chat" hint="Everything shows each command, file and search with its timing, and background jobs with their live state. Compact folds long runs into a few lines.">
+            <Row label="Tool calls in chat" hint="Compact groups thinking and tool calls between replies into one expandable summary. Everything shows each step separately, with timing and live background status.">
               <Segmented size="sm" value={settings.toolDetail} onChange={(toolDetail) => set({ toolDetail })} options={[{ v: 'all', label: 'Everything' }, { v: 'compact', label: 'Compact' }]} />
             </Row>
             <Row label={<span className="flex items-center gap-2"><Vibrate className="size-4 text-fg-3" /> Haptic feedback</span>} hint="Taps, sends and answers buzz on phones (Android, and iPhone with iOS 17.4 or later).">

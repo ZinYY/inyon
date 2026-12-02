@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { agentDef, type AgentKind, type LiveItem } from '@inyon/protocol'
 import type { Part, Row } from '../../lib/chat.ts'
-import type { PendingMessage } from '../../lib/store.ts'
+import { useStore, type PendingMessage } from '../../lib/store.ts'
 import { clock, duration } from '../../lib/format.ts'
 import { goalStatus } from '../../lib/goal.ts'
 import { AgentSpinner } from '../ui/status.tsx'
@@ -225,6 +225,65 @@ function PartView({ part, live, foldText }: { part: Part; live: boolean; foldTex
   }
 }
 
+/** Keep questions/approvals and assistant text visible. Collapse the work between them,
+ * even when thinking interrupts a sequence of tools or there is just one step. */
+function workPart(part: Part) {
+  return part.type === 'thinking' || part.type === 'tools' ||
+    (part.type === 'notice' && part.item.subtype === 'task') ||
+    (part.type === 'special' && part.call.name === 'TodoWrite')
+}
+
+function WorkGroup({ parts, live, anchorParts }: { parts: Part[]; live: boolean; anchorParts?: boolean }) {
+  const [open, setOpen] = useState(false)
+  const calls = parts.flatMap((p) => p.type === 'tools' ? p.calls : p.type === 'special' ? [p.call] : [])
+  const thinking = parts.some((p) => p.type === 'thinking')
+  const running = live && calls.some((c) => !c.result)
+  const failed = calls.filter((c) => c.result?.isError).length
+  const Icon = live ? Loader2 : thinking ? Lightbulb : SquareTerminal
+  return <div className="my-1" data-work-group data-chat-anchor={anchorParts ? parts[0].key : undefined}>
+    <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}
+      className="flex max-w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] text-fg-3 hover:bg-hover">
+      <Icon className={clsx('size-3.5 shrink-0', live && 'animate-spin')} />
+      <span className="min-w-0">
+        {thinking && <span>{live && !running ? 'Thinking…' : 'Thinking'}</span>}
+        {thinking && calls.length > 0 && ' · '}
+        {calls.length > 0 && <span>{running ? 'Running' : 'Ran'} {calls.length} tool{calls.length === 1 ? '' : 's'}{running ? '…' : ''}</span>}
+        {!thinking && !calls.length && 'Background activity'}
+        {failed > 0 && <span className="text-danger"> · {failed} failed</span>}
+      </span>
+      <ChevronRight className={clsx('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} />
+    </button>
+    {/* Unmount when collapsed: long thoughts/results should cost no hidden layout work. */}
+    {open && <div className="ml-3 border-l border-line pl-4" data-work-details>
+      {parts.map((p, i) => <div key={p.key} data-chat-anchor={anchorParts && i > 0 ? p.key : undefined}>
+        {p.type === 'thinking'
+          ? <div className="my-2 whitespace-pre-wrap text-[13.5px] italic leading-relaxed text-fg-2">{p.text}</div>
+          : p.type === 'tools' ? <ToolGroup calls={p.calls} live={live} details />
+            : <PartView part={p} live={live} />}
+      </div>)}
+    </div>}
+  </div>
+}
+
+function ReplyParts({ parts, live, foldText, anchorParts }: { parts: Part[]; live: boolean; foldText?: boolean; anchorParts?: boolean }) {
+  const compact = useStore((st) => st.settings.toolDetail) === 'compact'
+  const groups: Part[][] = []
+  for (const p of parts) {
+    const last = groups.at(-1)
+    if (compact && workPart(p) && last && workPart(last[0])) last.push(p)
+    else groups.push([p])
+  }
+  return <>{groups.map((group, i) => compact && workPart(group[0])
+    ? <WorkGroup key={`work:${group[0].key}`} parts={group} live={live && i === groups.length - 1} anchorParts={anchorParts} />
+    : <div key={group[0].key} data-chat-anchor={anchorParts ? group[0].key : undefined}>
+      <PartView part={group[0]} live={live} foldText={foldText} />
+    </div>)}</>
+}
+
+function liveParts(items: LiveItem[]): Part[] {
+  return items.filter((i) => i.kind !== 'output' && i.text.trim()).map((i) => ({ type: i.kind === 'thinking' ? 'thinking' : 'text', key: i.id, text: i.text }))
+}
+
 /** A background shell, monitor or subagent finishing, where it happened in the conversation. */
 function JobFinished({ item }: { item: Extract<Row, { type: 'notice' }>['item'] }) {
   const failed = item.level !== 'info'
@@ -263,7 +322,7 @@ function PageCards({ text }: { text: string }) {
   return <PageRows pages={pages} className="my-3" />
 }
 
-export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, anchorParts }: { row: Extract<Row, { type: 'assistant' }>; live: boolean; foldText?: boolean; anchorParts?: boolean }) {
+export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, anchorParts, liveItems }: { row: Extract<Row, { type: 'assistant' }>; live: boolean; foldText?: boolean; anchorParts?: boolean; liveItems?: LiveItem[] }) {
   const text = row.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n\n')
   const menu = contextMenu((e) => {
     const code = (e.target as Element).closest?.('pre')?.textContent
@@ -276,16 +335,13 @@ export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, 
   }, [])
   const isSettled = useCallback(() => settled.current, [])
   return (
-    <div className="group flex gap-3">
+    <div className="group flex gap-3" data-live={liveItems?.length ? true : undefined}>
       <div className="mt-[2px] hidden size-6 shrink-0 items-center justify-center sm:flex">
         <AgentMark />
       </div>
       <div {...menu} className="min-w-0 flex-1">
         <TurnSettled.Provider value={isSettled}>
-          {row.parts.map((p) => (
-            anchorParts ? <div key={p.key} data-chat-anchor={p.key}><PartView part={p} live={live && row.open} foldText={foldText} /></div>
-              : <PartView key={p.key} part={p} live={live && row.open} foldText={foldText} />
-          ))}
+          <ReplyParts parts={liveItems ? [...row.parts, ...liveParts(liveItems)] : row.parts} live={live && row.open} foldText={foldText} anchorParts={anchorParts} />
         </TurnSettled.Provider>
         {!row.open && text.includes('/pages/') && <PageCards text={text} />}
         {!row.open && (
@@ -429,7 +485,7 @@ export function WorkingIndicator({ activity, since, output }: { activity?: strin
  * same text, so nothing moves when it lands.
  */
 export function LiveTurn({ items }: { items: LiveItem[] }) {
-  const shown = items.filter((i) => i.kind !== 'output' && i.text.trim())
+  const shown = liveParts(items)
   if (!shown.length) return null
   return (
     <div className="animate-fade-in flex gap-3" data-live>
@@ -437,7 +493,7 @@ export function LiveTurn({ items }: { items: LiveItem[] }) {
         <AgentMark />
       </div>
       <div className="min-w-0 flex-1">
-        {shown.map((i) => (i.kind === 'thinking' ? <Thinking key={i.id} text={i.text} /> : <Markdown key={i.id} text={i.text} className="my-2" />))}
+        <ReplyParts parts={shown} live />
       </div>
     </div>
   )

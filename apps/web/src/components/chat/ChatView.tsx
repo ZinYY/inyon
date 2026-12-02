@@ -137,6 +137,9 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
   const live = chat?.live ?? NO_LIVE
   const liveOutput = working ? live.findLast((l) => l.kind === 'output')?.text : undefined
   const liveShown = live.some((l) => l.kind !== 'output' && l.text.trim())
+  const compact = useStore((st) => st.settings.toolDetail) === 'compact'
+  const lastRow = rows.at(-1)
+  const mergedLiveRow = compact && liveShown && lastRow?.type === 'assistant' && lastRow.open ? lastRow.key : undefined
   // when the turn started: the agent's own record first, else read off its screen
   const since = working ? (chat?.info?.turn?.startedAt ?? screen?.since) : undefined
   // the hub follows every send into the agent's record (info.sends); a bubble lasts until it's there.
@@ -383,7 +386,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
       case 'user':
         return <UserMessage row={r} />
       case 'assistant':
-        return <AssistantTurn row={r} live={working} anchorParts />
+        return <AssistantTurn row={r} live={working} anchorParts liveItems={r.key === mergedLiveRow ? live : undefined} />
       case 'command':
         return <CommandRow row={r} />
       case 'goal':
@@ -464,7 +467,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
                         <ScheduledBubble host={host} pane={pane} s={s} />
                       </div>
                     ))}
-                    {liveShown && <LiveTurn items={live} />}
+                    {liveShown && !mergedLiveRow && <LiveTurn items={live} />}
                     {working && !prompt && !waiting && (
                       <div className={lastOpen || liveShown ? '-mt-3' : ''}>
                         <WorkingIndicator activity={screen?.activity} since={since} output={liveOutput} />

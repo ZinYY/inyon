@@ -228,10 +228,11 @@ function Details({ call }: { call: ToolCall }) {
   )
 }
 
-export function ToolRow({ call, live }: { call: ToolCall; live: boolean }) {
+export function ToolRow({ call, live, details }: { call: ToolCall; live: boolean; details?: boolean }) {
   const [open, mounted, toggle] = useFold()
   const arrived = useArrived()
-  const detail = useStore((st) => st.settings.toolDetail) !== 'compact'
+  const preference = useStore((st) => st.settings.toolDetail)
+  const detail = details ?? preference !== 'compact'
   const s = summarize(call)
   const Icon = s.icon
   const error = call.result?.isError
@@ -281,26 +282,12 @@ export function ToolRow({ call, live }: { call: ToolCall; live: boolean }) {
   )
 }
 
-export function ToolGroup({ calls, live }: { calls: ToolCall[]; live: boolean }) {
-  const [expanded, setExpanded] = useState(false)
-  const all = useStore((st) => st.settings.toolDetail) !== 'compact'
-  const collapsible = !all && calls.length > 6
-  const visible = collapsible && !expanded ? calls.slice(-4) : calls
+export function ToolGroup({ calls, live, details }: { calls: ToolCall[]; live: boolean; details?: boolean }) {
   return (
     // a pixel further out than the rows' padding, for the border each row keeps around itself
     <div className="my-1.5 -mx-[9px] space-y-0.5">
-      {collapsible && !expanded && (
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-[7px] text-left text-[13.5px] text-fg-3 hover:bg-hover"
-        >
-          <ChevronRight className="size-4" />
-          {calls.length - visible.length} more steps
-        </button>
-      )}
-      {visible.map((c) => (
-        <ToolRow key={c.id} call={c} live={live} />
+      {calls.map((c) => (
+        <ToolRow key={c.id} call={c} live={live} details={details} />
       ))}
     </div>
   )
