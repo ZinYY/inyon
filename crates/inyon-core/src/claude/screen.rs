@@ -960,9 +960,6 @@ fn parse_antigravity(raw: &[String], pane_width: Option<u32>) -> ScreenState {
     if let Some(foot) = last_line.and_then(|l| AGY_FOOTER!().captures(l)) {
         state.model = Some(foot[1].to_owned());
         state.effort = Some(foot[2].to_owned());
-        // A visible footer without a task count means all background tasks ended.
-        // None is reserved for a hidden footer, where the registry keeps its last count.
-        state.background = Some(None);
     }
     // "· 1 task(s) · /tasks" after the effort: shells agy left running, which die with it
     if let Some(tasks) = last_line.and_then(|l| re!(r" · (\d+) task\(s\) · \/tasks\s*$").captures(l)) {
@@ -988,6 +985,11 @@ fn parse_antigravity(raw: &[String], pane_width: Option<u32>) -> ScreenState {
             break;
         }
         state.input_visible = Some(true);
+        // The normal input view with a visible footer establishes an absent task count.
+        // Pickers can retain only the model/effort footer and hide background tasks.
+        if state.model.is_some() && state.background.is_none() {
+            state.background = Some(None);
+        }
         let rows = &lines[top + 1..bottom];
         let draft = join_box(rows, width, re!(r"^\s*>\s?"));
         // an empty box in plan or accept-edits mode shows a grey hint, not something you typed
