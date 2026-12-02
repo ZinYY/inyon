@@ -298,8 +298,60 @@ pub fn background_on_screen(lines: &[String]) -> Option<Option<String>> {
     parse_screen(lines, None, AgentKind::Claude).background
 }
 
+/// Codex's empty-composer startup animation paints grayscale Braille particles over the
+/// dim placeholder and the otherwise blank row below it. Those particles are not dim, so
+/// testing the whole row's style mistakes the animation for a real draft. Only accept the
+/// cleaned capture if it reveals an entirely empty, dim composer with its native footer.
+/// Normal input (including literal Braille) and mixed text are never rewritten.
+fn codex_startup_placeholder(captured: &[String]) -> Option<Vec<String>> {
+    let braille = |c: char| ('\u{2800}'..='\u{28ff}').contains(&c);
+    if !captured.iter().any(|l| l.contains("\x1b[") && l.chars().any(braille)) { return None; }
+    let cleaned: Vec<String> = captured.iter().map(|line| {
+        let mut out = String::new();
+        let mut gray = false;
+        let mut i = 0;
+        while i < line.len() {
+            let rest = &line[i..];
+            if let Some(sgr) = rest.starts_with('\x1b').then(|| re!(r"^\x1b\[([\d;:]*)m").captures(rest)).flatten() {
+                let codes = sgr_codes(&sgr[1]);
+                let mut k = 0;
+                while k < codes.len() {
+                    let c = codes[k];
+                    if c == 0.0 || c == 39.0 || (30.0..=37.0).contains(&c) || (90.0..=97.0).contains(&c) { gray = false; }
+                    if c == 38.0 || c == 48.0 || c == 58.0 {
+                        let mode = codes.get(k + 1).copied();
+                        if c == 38.0 {
+                            gray = match mode {
+                                Some(2.0) => codes.get(k + 2).zip(codes.get(k + 3)).zip(codes.get(k + 4)).is_some_and(|((r, g), b)| r == g && g == b),
+                                Some(5.0) => codes.get(k + 2).is_some_and(|n| (232.0..=255.0).contains(n)),
+                                _ => false,
+                            };
+                        }
+                        k += if mode == Some(2.0) { 4 } else if mode == Some(5.0) { 2 } else { 0 };
+                    }
+                    k += 1;
+                }
+                out.push_str(&sgr[0]);
+                i += sgr[0].len();
+                continue;
+            }
+            let ch = rest.chars().next().unwrap();
+            if !gray || !braille(ch) { out.push(ch); }
+            i += ch.len_utf8();
+        }
+        out
+    }).collect();
+    let styled: Vec<Unstyled> = cleaned.iter().map(|l| unstyle(l)).collect();
+    let lines = trimmed_rows(&styled.iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+    let (input, footer) = codex_composer_footer(&lines)?;
+    if !styled[input].ghost || lines[input + 1..footer].iter().any(|l| !l.is_blank()) { return None; }
+    Some(cleaned)
+}
+
 /// Parses a captured Claude Code screen into what the UI needs.
 pub fn parse_screen(captured: &[String], pane_width: Option<u32>, agent: AgentKind) -> ScreenState {
+    let clean = (agent == AgentKind::Codex).then(|| codex_startup_placeholder(captured)).flatten();
+    let captured = clean.as_deref().unwrap_or(captured);
     let styled: Vec<Unstyled> = captured.iter().map(|l| unstyle(l)).collect();
     let raw: Vec<String> = styled.iter().map(|l| l.text.clone()).collect();
     match agent {

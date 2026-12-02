@@ -1179,3 +1179,38 @@ fn a_numbered_list_in_a_text_only_answer_is_not_a_choice_menu() {
     assert_eq!(p.input.unwrap().value.as_deref(), Some("1. First\n2. Second"));
     assert!(p.options.is_empty());
 }
+
+
+#[test]
+fn codex_startup_particles_do_not_become_a_chat_draft() {
+    let frames: Vec<Vec<String>> = serde_json::from_str(include_str!("../../../../fixtures/screens/codex/startup-particle-frames.json")).unwrap();
+    assert!(frames.len() > 10);
+    assert!(frames.iter().any(|f| !unstyle(&f[0]).ghost), "the particles defeat the old whole-row dim check");
+    for frame in frames {
+        let s = parse_screen(&frame, Some(200), AgentKind::Codex);
+        assert_eq!(s.input_visible, Some(true));
+        assert_eq!(s.draft, None, "{:?}", frame);
+    }
+}
+
+#[test]
+fn codex_particle_filter_keeps_actual_input_and_requires_an_empty_dim_composer() {
+    let parse = |input: &str, continuation: &str| {
+        parse_screen(&vec![input.into(), continuation.into(), "  GPT-6-Astra high".into(), "  ? for shortcuts".into()], Some(120), AgentKind::Codex)
+    };
+    // 256-colour captures use the grayscale palette rather than RGB.
+    let empty = parse("\x1b[1m\u{203a}\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m \x1b[38;5;234m\u{2801}\x1b[39m", "\x1b[38;5;235m\u{2802}\x1b[39m");
+    assert_eq!(empty.input_visible, Some(true));
+    assert_eq!(empty.draft, None);
+    for text in ["Ask Codex to do anything", "What is the weather in San Diego?", "\u{2801}\u{2802} literal dots"] {
+        let s = parse(&format!("\u{203a} {text}"), "");
+        assert_eq!(s.draft.as_deref(), Some(text));
+    }
+    // Foreground reset must not eat real Braille following a coloured particle.
+    let text = "\u{203a} Keep \x1b[38;2;25;25;25m\u{2801}\x1b[39m \u{2802}";
+    assert_eq!(parse(text, "").draft.as_deref(), Some("Keep \u{2801} \u{2802}"));
+    // Never rewrite a box containing actual continuation text, or non-grayscale glyphs.
+    let mixed = parse("\u{203a} \x1b[2mAsk Codex to do anything\x1b[0m \x1b[38;2;25;25;25m\u{2801}\x1b[39m", "  literal input");
+    assert!(mixed.draft.unwrap().contains("literal input"));
+    assert!(parse("\u{203a} \x1b[2mHint\x1b[0m \x1b[38;2;200;100;50m\u{2801}\x1b[39m", "").draft.is_some());
+}

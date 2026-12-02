@@ -1475,3 +1475,24 @@ fn closing_the_page_keeps_a_slow_mirror_and_send_ledger_alive() {
         assert!(watchers().peek(&w.host_id, &w.pane_id).is_none());
     });
 }
+
+
+#[test]
+fn codex_startup_animation_clears_a_stale_terminal_draft_and_never_reintroduces_it() {
+    run(|| async {
+        let (_fake, w) = draft_box();
+        let phone = Rc::new(Phone::default());
+        w.subscribe(phone.clone());
+        let stale = "Ask Codex to do anything \u{2801}\u{2802}".to_owned();
+        set_draft(KEY, Some(Draft { text: stale.clone(), source: DraftSource::Terminal, at: 1.0, mirrored: Some(stale) }));
+        let frames: Vec<Vec<String>> = serde_json::from_str(include_str!("../../../../fixtures/screens/codex/startup-particle-frames.json")).unwrap();
+        for frame in frames {
+            w.st.borrow_mut().screen = super::screen::parse_screen(&frame, Some(200), AgentKind::Codex);
+            w.sync_draft_from_screen();
+            assert_eq!(get_draft(KEY), None);
+        }
+        assert!(phone.drafts().last().is_some_and(|(text, _)| text.is_empty()));
+        assert!(phone.drafts().iter().all(|(text, _)| text.is_empty()));
+        watchers().stop(KEY);
+    });
+}
