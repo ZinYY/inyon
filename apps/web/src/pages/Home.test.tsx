@@ -39,7 +39,7 @@ test('Devin library follows passive working and idle state without stale activit
   expect(card().textContent).toContain('Checking')
   act(() => { setSocketUp(true); emit({ t: 'devin.status', host: 'laptop', online: false, sessions: [] }) })
   expect(card().textContent).toContain('Status unavailable')
-  act(() => useStore.setState({ hosts: [{ ...machine, status: 'offline' }] }))
+  act(() => useStore.setState({ hosts: [{ ...machine, status: 'error' }] }))
   expect(card().textContent).toContain('Offline')
 })
 
