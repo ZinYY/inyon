@@ -188,10 +188,16 @@ export const SessionCard = memo(function SessionCard({ r, showHost = true }: { r
 }, samePane)
 
 export function DevinLibraryCard({ host }: { host: HostState }) {
+  const activity = useStore((s) => s.devin[host.config.id])
+  const connected = useStore((s) => s.connected)
+  const ready = connected && host.status === 'online' && activity?.online
+  const working = ready ? activity.sessions.filter((s) => s.state === 'working').length : 0
   return <Link to={`/m/${encodeURIComponent(host.config.id)}/devin`} className="group flex flex-col gap-3 rounded-3xl border border-line bg-elev p-4 shadow-card transition-colors hover:border-line-strong sm:gap-4 sm:p-5">
-    <div className="flex items-center gap-2.5"><AgentLogo kind="devin" size={26} /><span className="min-w-0 flex-1 text-[12px] text-fg-3">Devin</span><ArrowRight className="size-4 text-fg-3" /></div>
+    <div className="flex items-center gap-2.5"><AgentLogo kind="devin" size={26} active={working > 0} /><span className="min-w-0 flex-1 text-[12px] text-fg-3">Devin</span>
+      {ready ? <StatePill state={working ? 'working' : 'idle'} /> : host.status !== 'online' ? <StatePill state="offline" /> : <span className="text-[12px] text-fg-3">{activity ? 'Status unavailable' : 'Checking…'}</span>}
+      <ArrowRight className="size-4 text-fg-3" /></div>
     <div><div className="text-[17px] font-semibold tracking-[-0.03em]">Devin conversations</div><div className="mt-1 truncate font-mono text-[12px] text-fg-3">{host.config.name}</div></div>
-    <p className="text-[13.5px] text-fg-2">Saved App and CLI chats</p>
+    <p className="text-[13.5px] text-fg-2">{working > 0 ? `${working} working · App and CLI chats` : 'Saved App and CLI chats'}</p>
   </Link>
 }
 

@@ -107,6 +107,8 @@ interface Store {
   hostsLoaded: boolean
   /** the overview is the copy kept on this device, not yet confirmed by the hub */
   hostsStale: boolean
+  /** Passive Devin state supplied by the Hub; never inferred from browser timers. */
+  devin: Record<string, Extract<ServerMsg, { t: 'devin.status' }>>
   /** pins, parking, snoozes, tags and notes, every hub's as one (from 0.24; empty from an older hub) */
   organize: Organize
   chats: Record<string, ChatState>
@@ -153,6 +155,7 @@ export const useStore = create<Store>((set, get) => ({
   hosts: remembered ?? [],
   hostsLoaded: !!remembered,
   hostsStale: !!remembered,
+  devin: {},
   organize: allOrganize(),
   chats: {},
   toasts: [],
@@ -265,6 +268,9 @@ if (remembered) rememberSources(remembered)
 
 function onMessage(m: Tagged) {
   switch (m.t) {
+    case 'devin.status':
+      useStore.setState((s) => ({ devin: { ...s.devin, [m.host]: m } }))
+      break
     case 'overview': {
       const source = m.source ?? 'main'
       sources.set(source, m.hosts)
@@ -505,14 +511,14 @@ socket.onChatClosed((key) => {
     if (c && !socket.watching(key)) patchChat(key, () => ({ items: [], hasMore: false, loaded: false, screen: undefined, ...(c.info && { info: { ...c.info, goal: undefined, queue: [] } }) }))
   }, 60_000))
 })
-socket.onStatus((connected) => useStore.setState({ connected }))
+socket.onStatus((connected) => useStore.setState({ connected, ...(!connected && { devin: {} }) }))
 // signing out takes the device's copies with it
 window.addEventListener('inyon:signed-out', () => {
   clearSnapshots()
   sources.clear()
   organizeBy.clear()
   organizeWire = ''
-  useStore.setState({ hosts: [], hostsLoaded: false, hostsStale: false, organize: NO_ORGANIZE, chats: {} })
+  useStore.setState({ hosts: [], hostsLoaded: false, hostsStale: false, devin: {}, organize: NO_ORGANIZE, chats: {} })
 })
 // a hub that forgot this phone: its machines are gone from the lists, and the person should know
 window.addEventListener('inyon:hub-forgot', (e) => {

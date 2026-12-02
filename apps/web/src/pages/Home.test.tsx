@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { Home } from './Home.tsx'
 import { useStore } from '../lib/store.ts'
-import { api } from '../test/fakes.ts'
+import { api, emit, setSocketUp } from '../test/fakes.ts'
 import { agentPane, host } from '../test/fixtures.ts'
 import { flush, renderSettled as render } from '../test/render.tsx'
 
@@ -22,6 +22,26 @@ const home = () =>
   )
 
 beforeEach(() => useStore.setState({ hostsLoaded: true, toasts: [], connected: true }))
+
+test('Devin library follows passive working and idle state without stale activity after reconnect', async () => {
+  const machine = host('laptop', { agents: ['devin'], panes: [] })
+  useStore.setState({ hosts: [machine] })
+  await home()
+  const card = () => screen.getByRole('link', { name: /Devin conversations/ })
+  expect(card().textContent).toContain('Checking')
+  const session = { id: 'park', title: 'San Diego', state: 'working' as const, updated: 1, pane: null, completion: null, body: null }
+  act(() => emit({ t: 'devin.status', host: 'laptop', online: true, sessions: [session] }))
+  expect(card().textContent).toContain('Working')
+  expect(card().textContent).toContain('1 working')
+  act(() => emit({ t: 'devin.status', host: 'laptop', online: true, sessions: [{ ...session, state: 'idle' }] }))
+  expect(card().textContent).toContain('Idle')
+  act(() => setSocketUp(false))
+  expect(card().textContent).toContain('Checking')
+  act(() => { setSocketUp(true); emit({ t: 'devin.status', host: 'laptop', online: false, sessions: [] }) })
+  expect(card().textContent).toContain('Status unavailable')
+  act(() => useStore.setState({ hosts: [{ ...machine, status: 'offline' }] }))
+  expect(card().textContent).toContain('Offline')
+})
 
 test('Overview keeps the Devin library under its machine even without a tmux CLI', async () => {
   useStore.setState({ hosts: [host('laptop', { config: { id: 'laptop', name: 'My MacBook', kind: 'ssh' }, agents: ['devin'], panes: [] })] })
