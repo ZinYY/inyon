@@ -14,7 +14,46 @@ const saved: DevinUpdate = {
   order: ['m1'], messages: [{ id: 'm1', role: 'assistant', text: 'Saved answer', tools: [] }],
 }
 const open = () => render(<MemoryRouter initialEntries={['/m/example/devin/test-chat']}><Routes><Route path="m/:host/devin/:session" element={<DevinPage />} /></Routes></MemoryRouter>)
-beforeEach(() => { api.devinRead.mockResolvedValue(saved); useStore.setState({ connected: true }) })
+beforeEach(() => { api.devinRead.mockResolvedValue(saved); useStore.setState({ connected: true, devin: {} }) })
+
+const activity = (state: 'working' | 'idle' | 'unknown', online = true) => {
+  useStore.setState({ devin: { example: { t: 'devin.status', host: 'example', online, sessions: [
+    { id: 'test-chat', title: 'Saved conversation', state, updated: 1, pane: null, completion: null, body: null },
+  ] } } })
+}
+
+test('an idle App reply stays idle when safe handoff cannot be confirmed', async () => {
+  api.devinRead.mockResolvedValue({ ...saved, state: { status: 'busy', source: 'app', reason: 'Handoff cannot be confirmed' } })
+  activity('idle')
+  await open()
+  expect(screen.getByRole('status').textContent).toContain('Idle')
+  expect(screen.queryByText('Working…')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Message Devin'), { target: { value: 'A quiet San Diego afternoon' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await flush()
+  expect(api.devinSend).not.toHaveBeenCalled()
+})
+
+test('App and CLI activity transitions follow the shared feed without a history reload', async () => {
+  activity('working')
+  await open()
+  expect(screen.getByText('Working…')).toBeTruthy()
+  await act(async () => activity('idle'))
+  expect(screen.queryByText('Working…')).toBeNull()
+  expect(screen.getByRole('status').textContent).toContain('Idle')
+  await act(async () => activity('working'))
+  expect(screen.getByText('Working…')).toBeTruthy()
+  await act(async () => activity('unknown', false))
+  expect(screen.queryByText('Working…')).toBeNull()
+  expect(screen.getByRole('status').textContent).toContain('Offline')
+})
+
+test('unconfirmed handoff without an activity snapshot does not imply working', async () => {
+  api.devinRead.mockResolvedValue({ ...saved, state: { status: 'busy', source: 'app' } })
+  await open()
+  expect(screen.queryByText('Working…')).toBeNull()
+  expect(screen.getByRole('status').textContent).toContain('Activity status unavailable')
+})
 
 test('an existing tmux CLI is visible and messages are sent by stable session ID', async () => {
   api.devinSend.mockResolvedValue({ status: 'sent', tmux: 'existing-manual-cli', pane: '%7' })

@@ -83,6 +83,7 @@ function DevinChat({ host, sid }: { host: string; sid: string }) {
   const font = useReplyFont('codex')
   const machine = useStore((s) => s.hosts.find((h) => h.config.id === host))
   const hubUp = useStore((s) => s.connected)
+  const activity = useStore((s) => s.devin[host])
   const [loading, setLoading] = useState(true)
   const [atBottom, setAtBottom] = useState(true)
   const [update, setUpdate] = useState<DevinUpdate | null>(null)
@@ -177,8 +178,13 @@ function DevinChat({ host, sid }: { host: string; sid: string }) {
       toast({ title: 'Message not confirmed', body: (e as Error).message, tone: 'error' })
     } finally { setSending(false) }
   }
-  const busy = sending || state?.status === 'busy'
-  const shown = busy ? 'working' : state?.status === 'idle' ? 'idle' : 'waiting'
+  // The saved-chat state gates safe handoff, not activity. Missing runtime logs,
+  // a draft or another session in the same Agent can block sending while this
+  // conversation is idle. Use the same passive status as Overview and Android.
+  const observed = activity?.online ? activity.sessions.find((s) => s.id === sid)?.state : undefined
+  const shown = !hubUp || machine && machine.status !== 'online' || activity?.online === false ? 'offline'
+    : sending ? 'working' : observed ?? (state?.status === 'idle' ? 'idle' : 'unknown')
+  const busy = shown === 'working'
   const source = state?.source === 'cli' ? `CLI in tmux: ${state.tmux}` : 'App history'
   return <SkinScope agent="codex" className="flex min-h-0 flex-1 flex-col bg-bg text-fg">
     <ChatAgent.Provider value="devin"><ChatHost.Provider value={host}><ReplyFont.Provider value={font}>
@@ -196,7 +202,7 @@ function DevinChat({ host, sid }: { host: string; sid: string }) {
           <IconButton label="Devin conversations" onClick={() => nav(`/m/${encodeURIComponent(host)}/devin`)}><History className="size-[17px]" /></IconButton>
         </SessionHeaderBar>
       </header>
-      <div className="sr-only" role="status">{source} · {sending ? 'Sending…' : state?.status === 'idle' ? 'Ready' : 'Waiting for Devin to finish'}</div>
+      <div className="sr-only" role="status">{source} · {sending ? 'Sending…' : busy ? 'Working' : shown === 'idle' ? 'Idle' : shown === 'offline' ? 'Offline' : 'Activity status unavailable'}</div>
       <div ref={scroll} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
         onWheel={(e) => { inputAt.current = Date.now(); if (e.deltaY < 0) follows.current = false }}
         onTouchStart={(e) => { inputAt.current = Date.now(); touchY.current = e.touches[0]?.clientY ?? null }}
@@ -214,9 +220,9 @@ function DevinChat({ host, sid }: { host: string; sid: string }) {
       }}>
         <ConversationColumn ref={column}>
           {(update?.order.length ?? 0) > limit && <Button size="sm" onClick={() => { follows.current = false; saveAnchor(); setLimit(limit + 80) }}>Load earlier messages</Button>}
-          <div className="space-y-5">{rows.map((turn, i) => <SavedTurn key={turn[0]!.id} messages={turn} open={state?.status === 'busy' && i === rows.length - 1} />)}</div>
-          {state?.status === 'busy' && <div className="mt-5 space-y-2"><WorkingIndicator activity="Working…" />
-            {state.live && <details className="ml-9 text-[13px] text-fg-3"><summary className="cursor-pointer py-1.5">Live terminal preview</summary><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-l border-line-strong pl-3 text-[12px]">{state.live}</pre></details>}
+          <div className="space-y-5">{rows.map((turn, i) => <SavedTurn key={turn[0]!.id} messages={turn} open={busy && i === rows.length - 1} />)}</div>
+          {busy && <div className="mt-5 space-y-2"><WorkingIndicator activity="Working…" />
+            {state?.live && <details className="ml-9 text-[13px] text-fg-3"><summary className="cursor-pointer py-1.5">Live terminal preview</summary><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-l border-line-strong pl-3 text-[12px]">{state.live}</pre></details>}
           </div>}
         </ConversationColumn>
       </div>
