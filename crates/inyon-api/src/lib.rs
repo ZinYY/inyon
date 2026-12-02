@@ -5,6 +5,7 @@
 
 pub mod body;
 pub mod clients;
+mod notifications;
 pub mod core_routes;
 pub mod http;
 pub mod multipart;

@@ -19,6 +19,7 @@ use serde_json::Value;
 /// One connected app; it hears updates once it's in the list (see `add`).
 pub struct Client {
     overview: Cell<bool>,
+    notices: Cell<bool>,
     /// in the background: overviews only when a machine or an agent's state changes (see `quiet_key`)
     quiet: Cell<bool>,
     /// `quiet_key` of the last overview a quiet app was sent
@@ -53,6 +54,7 @@ pub fn wire(msg: &ServerMsg) -> String {
 pub fn new_client(out: impl Fn(&ServerMsg) + 'static) -> ClientRef {
     Rc::new(Client {
         overview: Cell::new(false),
+        notices: Cell::new(false),
         quiet: Cell::new(false),
         sent_key: RefCell::new(String::new()),
         chats: RefCell::new(IndexSet::new()),
@@ -70,6 +72,7 @@ pub fn new_client2(out: impl Fn(crate::streams::Wire) + 'static) -> ClientRef {
     let c = conn.clone();
     Rc::new(Client {
         overview: Cell::new(false),
+        notices: Cell::new(false),
         quiet: Cell::new(false),
         sent_key: RefCell::new(String::new()),
         chats: RefCell::new(IndexSet::new()),
@@ -113,10 +116,20 @@ pub fn on_notice(f: impl Fn(&ServerMsg) + 'static) {
 }
 
 /// A notice of the hub's own (a page's board moving on) to every app and to whatever hears notices.
-pub fn announce(msg: &ServerMsg) {
+fn deliver(msg: &ServerMsg) {
+    let recorded = crate::notifications::record(msg);
     for c in all() {
+        if c.notices.get() {
+            if let Some(e) = &recorded {
+                c.send(&ServerMsg::NotificationEvent { cursor: e.cursor.clone(), at: e.at, replay: false, event: Box::new(e.event.clone()) });
+                continue;
+            }
+        }
         c.send(msg);
     }
+}
+pub fn announce(msg: &ServerMsg) {
+    deliver(msg);
     for sink in SINKS.with(|s| s.borrow().clone()) {
         sink(msg);
     }
@@ -247,12 +260,7 @@ pub fn listen() {
                         Kind::Online => NotifyKind::Online,
                     };
                     let msg = ServerMsg::Notify { host: host.clone(), pane: pane.clone(), kind, title: title.clone(), body, agent };
-                    for c in all() {
-                        c.send(&msg);
-                    }
-                    for sink in SINKS.with(|s| s.borrow().clone()) {
-                        sink(&msg);
-                    }
+                    announce(&msg);
                 })
             };
             if *kind != Kind::Done {
@@ -274,9 +282,7 @@ pub fn listen() {
             let (host, pane, failure) = (host.clone(), pane.clone(), failure.clone());
             spawn(async move {
                 let msg = companion::reply(&host, &pane, failure).await;
-                for c in all() {
-                    c.send(&msg);
-                }
+                deliver(&msg);
                 // a phone with the app closed hears it as a notification
                 let ServerMsg::CompanionReply { text, .. } = &msg else { return };
                 let body = inyon_core::claude::last_reply::plain_line(text, 180);
@@ -340,6 +346,17 @@ pub fn client_message(c: &ClientRef, text: &str) {
     let Some(t) = m.get("t").and_then(Value::as_str) else { return };
     match t {
         "ping" => c.send(&ServerMsg::Pong),
+        "sub.notifications" => {
+            c.notices.set(true);
+            let (events, cursor, gap) = crate::notifications::resume(m.get("after").and_then(Value::as_str));
+            let hosts = registry().overview();
+            for e in events {
+                if crate::notifications::replayable(&e.event, &hosts) {
+                    c.send(&ServerMsg::NotificationEvent { cursor: e.cursor, at: e.at, replay: true, event: Box::new(e.event) });
+                }
+            }
+            c.send(&ServerMsg::NotificationSync { cursor, gap });
+        }
         "sub.overview" => {
             c.overview.set(true);
             let hosts = registry().overview();
@@ -564,6 +581,30 @@ mod tests {
             registry().emit_for_test(RegistryEvent::Overview);
             inyon_core::platform::rt::sleep(300).await;
             assert_eq!(watchers().peek("h", "%7").expect("a watcher for h/%7").subscribers(), 1);
+            close_client(&c);
+        });
+    }
+
+    #[test]
+    fn notification_feed_replays_after_reconnect_without_duplicate_legacy_frames() {
+        crate::test_util::block(async {
+            inyon_core::platform::store::use_store(Rc::new(inyon_core::platform::store::MemoryStore::new()));
+            let output = Rc::new(RefCell::new(Vec::new()));
+            let out = output.clone(); let c = new_client(move |m| out.borrow_mut().push(m.clone())); add(&c);
+            client_message(&c, r#"{"t":"sub.notifications"}"#);
+            let ServerMsg::NotificationSync { cursor, .. } = output.borrow()[0].clone() else { panic!("sync expected") };
+            let notice = ServerMsg::Notify { host: "laptop".into(), pane: "%1".into(), kind: NotifyKind::Done, title: "Done".into(), body: "San Diego".into(), agent: None };
+            announce(&notice);
+            assert_eq!(output.borrow().len(), 2);
+            assert!(matches!(&output.borrow()[1], ServerMsg::NotificationEvent { replay: false, .. }));
+            close_client(&c);
+            announce(&notice); // happened while disconnected
+            let out = output.clone(); let c = new_client(move |m| out.borrow_mut().push(m.clone())); add(&c);
+            output.borrow_mut().clear();
+            client_message(&c, &serde_json::json!({"t":"sub.notifications","after":cursor}).to_string());
+            assert_eq!(output.borrow().len(), 3); // two distinct events, then checkpoint
+            assert!(matches!(&output.borrow()[0], ServerMsg::NotificationEvent { replay: true, .. }));
+            assert!(matches!(&output.borrow()[1], ServerMsg::NotificationEvent { replay: true, .. }));
             close_client(&c);
         });
     }

@@ -1130,6 +1130,8 @@ pub struct PageMarker {
 pub enum ClientMsg {
     #[serde(rename = "sub.overview")]
     SubOverview,
+    #[serde(rename = "sub.notifications")]
+    SubNotifications { #[serde(skip_serializing_if = "Option::is_none")] #[ts(optional)] after: Option<String> },
     #[serde(rename = "sub.chat")]
     SubChat { host: String, pane: String },
     #[serde(rename = "unsub.chat")]
@@ -1208,6 +1210,10 @@ pub enum ServerMsg {
     /// page's name; `body` says how far it is, as "8 of 12 done · Payment sheet".
     #[serde(rename = "page.notify")]
     PageNotify { host: String, slug: String, title: String, body: String },
+    #[serde(rename = "notification.event")]
+    NotificationEvent { cursor: String, at: u64, replay: bool, event: Box<ServerMsg> },
+    #[serde(rename = "notification.sync")]
+    NotificationSync { cursor: String, gap: bool },
     #[serde(rename = "pong")]
     Pong,
     /// The companion agent finished a turn. `id` is unique per reply, so a reconnect never shows

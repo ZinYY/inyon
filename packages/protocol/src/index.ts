@@ -865,6 +865,7 @@ export interface Organize {
 
 export type ClientMsg =
   | { t: 'sub.overview' }
+  | { t: 'sub.notifications'; after?: string }
   | { t: 'sub.chat'; host: string; pane: string }
   | { t: 'unsub.chat'; host: string; pane: string }
   | { t: 'chat.more'; host: string; pane: string; before: number }
@@ -899,6 +900,8 @@ export type ServerMsg =
   | { t: 'notify'; host: string; pane: string; kind: 'waiting' | 'done' | 'offline' | 'online'; title: string; body: string; agent?: AgentKind }
   /** a page's progress board moved on: a task on it is done (from 0.22.4) */
   | { t: 'page.notify'; host: string; slug: string; title: string; body: string }
+  | { t: 'notification.event'; cursor: string; at: number; replay: boolean; event: ServerMsg }
+  | { t: 'notification.sync'; cursor: string; gap: boolean }
   | { t: 'pong' }
   | { t: 'companion.reply'; id: string; host: string; pane: string; text: string; error?: boolean; at: number }
 
