@@ -494,10 +494,13 @@ html.intro-running [data-intro-target] { opacity: 0; }
   .expand[data-open='true'] > * { opacity: 0; }
 }
 
+@keyframes sidebar-in { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+.sidebar-drawer { animation: sidebar-in var(--dur-move) var(--ease-out-soft); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
   .press:active { transform: none; }
   /* sheets, menus, dialogs and the side panel still show that they opened or closed: a short fade, no movement */
-  .animate-sheet-in, .animate-pop, .animate-pop-up, .animate-panel-in, .animate-fade-in { animation-name: fade-in !important; animation-duration: 120ms !important; animation-timing-function: ease-out !important; }
+  .sidebar-drawer, .animate-sheet-in, .animate-pop, .animate-pop-up, .animate-panel-in, .animate-fade-in { animation-name: fade-in !important; animation-duration: 120ms !important; animation-timing-function: ease-out !important; }
   .animate-sheet-out, .animate-fade-out { animation-name: fade-out !important; animation-duration: 120ms !important; animation-timing-function: ease-in !important; }
 }

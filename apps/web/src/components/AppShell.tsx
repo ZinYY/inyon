@@ -1,10 +1,12 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import clsx from 'clsx'
-import { LayoutGrid, Monitor, PanelsTopLeft, Plus, Search, Settings, WifiOff } from 'lucide-react'
+import { LayoutGrid, Menu, Monitor, PanelsTopLeft, Plus, Search, Settings, WifiOff } from 'lucide-react'
 import { useStore } from '../lib/store.ts'
 import type { HostState } from '@inyon/protocol'
 import { agentPanes, allPanes, paneHref, paneTitle, terminalName } from '../lib/overview.ts'
+import { SessionRail } from './SessionRail.tsx'
+import { useBackCloses } from '../lib/back.ts'
 import { SessionTree } from './SessionTree.tsx'
 import { CompanionNavItem } from './CompanionAgent.tsx'
 import { AgentLogo } from '../lib/skin.tsx'
@@ -119,7 +121,10 @@ function QuickSwitch({ open, onClose }: { open: boolean; onClose: () => void }) 
   )
 }
 
-function Sidebar({ onNew, onSearch }: { onNew: () => void; onSearch: () => void }) {
+const SidebarContext = createContext<() => void>(() => {})
+export const useOpenSidebar = () => useContext(SidebarContext)
+
+function Sidebar({ onNew, onSearch, onCollapse, mobile = false }: { onNew: () => void; onSearch: () => void; onCollapse: () => void; mobile?: boolean }) {
   const hosts = useStore((s) => s.hosts)
   const connected = useStore((s) => s.connected)
   const online = hosts.filter((h) => h.status === 'online').length
@@ -134,25 +139,26 @@ function Sidebar({ onNew, onSearch }: { onNew: () => void; onSearch: () => void 
     )
 
   return (
-    <aside className="pt-safe hidden w-[240px] shrink-0 flex-col border-r border-line bg-sidebar md:flex lg:w-[264px]">
-      <div className="flex h-[60px] items-center gap-2.5 px-5">
+    <aside aria-label="Sidebar" className={clsx("pt-safe shrink-0 flex-col border-r border-line bg-sidebar", mobile ? "flex h-full w-full" : "hidden w-[240px] md:flex lg:w-[264px]")}>
+      <div className={clsx("flex h-[60px] shrink-0 items-center", mobile ? "gap-2 px-3" : "gap-2.5 px-5")}>
         <Logo target />
         <span className="text-[17px] font-semibold tracking-[-0.04em]">Inyon</span>
         {!connected && (
-          <button type="button" onClick={() => !isPhone() && openConnectHelp('self')} className="relative ml-auto flex size-8 items-center justify-center rounded-full text-warn hover:bg-hover" aria-label="Reconnecting" title={isPhone() ? 'Reconnecting' : "Reconnecting. Can't connect?"}>
+          <button type="button" onClick={() => !isPhone() && openConnectHelp('self')} className="relative flex size-8 items-center justify-center rounded-full text-warn hover:bg-hover" aria-label="Reconnecting" title={isPhone() ? 'Reconnecting' : "Reconnecting. Can't connect?"}>
             <WifiOff className="size-4" />
           </button>
         )}
+        <button type="button" aria-label={mobile ? 'Close sidebar' : 'Collapse sidebar'} title={mobile ? 'Close sidebar' : 'Collapse sidebar'} onClick={onCollapse} className="ml-auto flex size-9 shrink-0 items-center justify-center rounded-full text-fg-3 hover:bg-hover hover:text-fg"><Menu className="size-4" /></button>
       </div>
       <div className="space-y-1 px-3">
         <button type="button" onClick={onSearch} className="mb-2 flex h-9 w-full items-center gap-2 rounded-full border border-line bg-elev px-3 text-[13px] text-fg-3 shadow-card hover:border-line-strong">
           <Search className="size-3.5" />
-          Search or jump to…
-          <kbd className="ml-auto rounded-full border border-line px-2 font-mono text-[12px] pointer-coarse:hidden">{keyLabel('cmd', 'K')}</kbd>
+          <span className="min-w-0 truncate">Search or jump to…</span>
+          <kbd className="ml-auto rounded-full border border-line px-2 font-mono text-[12px] max-md:hidden pointer-coarse:hidden">{keyLabel('cmd', 'K')}</kbd>
         </button>
         <button type="button" onClick={onNew} className={item(false)}>
           <Plus className="size-4" /> New session
-          <kbd className="ml-auto font-mono text-[12px] text-fg-3 pointer-coarse:hidden">{keyLabel('alt', 'N')}</kbd>
+          <kbd className="ml-auto font-mono text-[12px] text-fg-3 max-md:hidden pointer-coarse:hidden">{keyLabel('alt', 'N')}</kbd>
         </button>
         <NavLink to="/" end className={({ isActive }) => item(isActive)}>
           <LayoutGrid className="size-4" /> Overview
@@ -259,11 +265,45 @@ function usePagesFeed() {
 export function AppShell() {
   const [newOpen, setNewOpen] = useState(false)
   const [search, setSearch] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('inyon.sidebarCollapsed') === 'true' } catch { return false }
+  })
+  const [drawer, setDrawer] = useState(false)
+  const drawerPanel = useRef<HTMLDivElement>(null)
+  const collapse = (value: boolean) => {
+    setCollapsed(value)
+    try { localStorage.setItem('inyon.sidebarCollapsed', String(value)) } catch { /* storage may be unavailable */ }
+  }
+  useBackCloses(drawer, () => setDrawer(false))
   const loc = useLocation()
   const inSession = /\/p\//.test(loc.pathname) || /^\/m\/[^/]+\/devin\/[^/]+\/?$/.test(loc.pathname)
   // a page open on a phone takes the whole screen
   const inPage = /^\/pages\/[^/]+\/[^/]+/.test(loc.pathname)
   usePagesFeed()
+  useEffect(() => setDrawer(false), [loc.key])
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 768px)')
+    const resize = () => { if (desktop.matches) setDrawer(false) }
+    desktop.addEventListener('change', resize)
+    return () => desktop.removeEventListener('change', resize)
+  }, [])
+  useEffect(() => {
+    if (!drawer) return
+    const opener = document.activeElement as HTMLElement | null
+    const panel = drawerPanel.current
+    const buttons = () => [...(panel?.querySelectorAll<HTMLElement>('a[href],button,input') ?? [])].filter((el) => !el.closest('[inert]') && !el.hasAttribute('disabled'))
+    buttons()[0]?.focus({ preventScroll: true })
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setDrawer(false) }
+      if (e.key !== 'Tab') return
+      const all = buttons(), first = all[0], last = all.at(-1)
+      if (e.shiftKey ? document.activeElement === first : document.activeElement === last) {
+        e.preventDefault(); (e.shiftKey ? last : first)?.focus()
+      }
+    }
+    document.addEventListener('keydown', key)
+    return () => { document.removeEventListener('keydown', key); if (opener?.isConnected) opener.focus({ preventScroll: true }) }
+  }, [drawer])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -285,9 +325,10 @@ export function AppShell() {
   ])
 
   return (
+    <SidebarContext.Provider value={() => setDrawer(true)}>
     <div className="flex h-dvh overflow-hidden">
-      <Sidebar onNew={() => setNewOpen(true)} onSearch={() => setSearch(true)} />
-      <main className="flex min-w-0 flex-1 flex-col">
+      {collapsed ? <SessionRail onExpand={() => collapse(false)} onNew={() => setNewOpen(true)} onSearch={() => setSearch(true)} /> : <Sidebar onCollapse={() => collapse(true)} onNew={() => setNewOpen(true)} onSearch={() => setSearch(true)} />}
+      <main inert={drawer} className="flex min-w-0 flex-1 flex-col">
         {/* Overview returns directly to its saved position without an entrance animation. */}
         <div key={pageKey(loc.pathname)} className={clsx('flex min-h-0 flex-1 flex-col', loc.pathname !== '/' && 'animate-page')}>
           <Suspense fallback={<Waiting label="Opening" shape="lines" className="mx-auto w-full max-w-[760px] p-5" />}>
@@ -296,6 +337,12 @@ export function AppShell() {
         </div>
         {!inSession && !inPage && <TabBar onNew={() => setNewOpen(true)} />}
       </main>
+      {drawer && <div className="fixed inset-0 z-[70] md:hidden">
+        <button type="button" aria-label="Close sidebar backdrop" tabIndex={-1} className="absolute inset-0 bg-black/45" onClick={() => setDrawer(false)} />
+        <div ref={drawerPanel} role="dialog" aria-modal="true" aria-label="Navigation" className="sidebar-drawer relative h-full w-[66.6667vw] max-w-[320px] shadow-float" onClick={(e) => { if ((e.target as Element).closest('a[href]')) setDrawer(false) }}>
+          <Sidebar mobile onCollapse={() => setDrawer(false)} onNew={() => { setDrawer(false); setNewOpen(true) }} onSearch={() => { setDrawer(false); setSearch(true) }} />
+        </div>
+      </div>}
       {/* nothing to start a session on yet: + adds a machine instead of an empty form */}
       {online ? <NewSessionSheet open={newOpen} onClose={() => setNewOpen(false)} /> : <MachineSheet open={newOpen} onClose={() => setNewOpen(false)} />}
       <QuickSwitch open={search} onClose={() => setSearch(false)} />
@@ -303,5 +350,6 @@ export function AppShell() {
       <PageSheets />
       <ConnectHelpHost />
     </div>
+    </SidebarContext.Provider>
   )
 }

@@ -114,7 +114,9 @@ test('keyboard hints hide on a touch screen', () => {
 // the Android app draws under the status bar; everything at the top of the screen starts below it
 test('the sidebar and every page header leave room for the status bar', () => {
   const shell = files.find(([f]) => f.endsWith('AppShell.tsx'))![1]
-  expect(shell).toMatch(/<aside className="pt-safe /)
+  expect(shell).toMatch(/<aside[^>]*className=\{clsx\("pt-safe /)
+  const rail = files.find(([f]) => f.endsWith('SessionRail.tsx'))![1]
+  expect(rail).toMatch(/<aside[^>]*className="pt-safe /)
   const headers = files.flatMap(([f, src]) => [...src.matchAll(/<header className="([^"]*)"/g)].map((m) => [f, m[1]!] as const))
   expect(headers.length).toBeGreaterThan(0)
   expect(headers.filter(([, cls]) => !cls.includes('pt-safe'))).toEqual([])

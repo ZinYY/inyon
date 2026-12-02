@@ -6,7 +6,7 @@ import { useStore } from '../lib/store.ts'
 import { agentPanes, allPanes, loadOverviewFilter, saveOverviewFilter, type OverviewFilter, type PaneRef } from '../lib/overview.ts'
 import { nextWake, sortPanes } from '../lib/organize.ts'
 import { ActivityFeed, DevinLibraryCard, LimitsCard, MachinesTable, SessionCard } from '../components/Overview.tsx'
-import { Logo } from '../components/AppShell.tsx'
+import { Logo, useOpenSidebar } from '../components/AppShell.tsx'
 import { Button, Empty, Segmented, SectionLabel } from '../components/ui/primitives.tsx'
 import { api } from '../lib/api.ts'
 import { INTEGRATION_TEXT } from '../components/session/IntegrationNote.tsx'
@@ -39,6 +39,7 @@ const SEARCH_FROM = 6
 const busy = (a: AgentPaneInfo) => isBusy(a)
 
 export function Home() {
+  const openSidebar = useOpenSidebar()
   const hosts = useStore((s) => s.hosts)
   const loaded = useStore((s) => s.hostsLoaded)
   const connected = useStore((s) => s.connected)
@@ -146,9 +147,9 @@ export function Home() {
     <PullRefresh onRefresh={refreshAll} scrollKey="overview" restoreReady={loaded} className="min-h-0 flex-1 overflow-y-auto">
       <header className="pt-safe sticky top-0 z-20 border-b border-line bg-bg">
         <div className="flex h-[52px] items-center gap-3 px-4 lg:px-8">
-          <span className="md:hidden">
+          <button type="button" aria-label="Open sidebar" onClick={openSidebar} className="flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-hover md:hidden">
             <Logo target />
-          </span>
+          </button>
           <span className="font-mono text-[12px] text-fg-3 max-md:hidden">
             {hosts.length} {isPhone() ? 'computer' : 'machine'}{hosts.length === 1 ? '' : 's'} · {panes.length} agent session{panes.length === 1 ? '' : 's'} · {panesTotal} pane{panesTotal === 1 ? '' : 's'}
           </span>
