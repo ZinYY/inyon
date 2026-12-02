@@ -115,4 +115,15 @@ mod tests {
         assert_eq!(c.apply(&[row("beach",AgentState::Idle,Some("x"))],3000).len(),1);
         assert!(c.apply(&[row("park",AgentState::Idle,None)],4000).is_empty());
     }
+    #[test]
+    fn cancelling_a_live_turn_is_idle_without_a_completion_notice() {
+        let mut c=Checkpoint::default();
+        c.apply(&[row("park",AgentState::Idle,Some("a"))],1000);
+        c.apply(&[row("park",AgentState::Working,None)],2000);
+        assert!(c.apply(&[row("park",AgentState::Idle,None)],3000).is_empty());
+        let mut resumed:Checkpoint=serde_json::from_value(serde_json::to_value(c).unwrap()).unwrap();
+        assert!(resumed.apply(&[row("park",AgentState::Idle,None)],4000).is_empty());
+        resumed.apply(&[row("park",AgentState::Working,None)],5000);
+        assert_eq!(resumed.apply(&[row("park",AgentState::Idle,Some("b"))],6000).len(),1);
+    }
 }

@@ -24,4 +24,24 @@ class StatusTest(unittest.TestCase):
   r.close()
  def test_selected_branch_only(self):
   self.node(1,'assistant','stop');self.node(2,'user');self.assertEqual(status.classify(self.db,'park',2,True)[0],'working')
+ def test_native_interruption_stops_activity_without_completion_and_resume_works(self):
+  self.node(1,'user')
+  self.node(2,'system',parent=1)
+  marker={'role':'system','content':'[Response interrupted by user]','metadata':{'telemetry':{'source':'response_interrupted','operation':'injection'}}}
+  self.db.execute('UPDATE message_nodes SET chat_message=? WHERE node_id=2',(json.dumps(marker),));self.db.commit()
+  for alive in (True,False):self.assertEqual(status.classify(self.db,'park',2,alive),('idle',None,None))
+  self.node(3,'system',parent=2);self.assertEqual(status.classify(self.db,'park',3,True),('idle',None,None))
+  self.node(4,'user',parent=3);self.assertEqual(status.classify(self.db,'park',4,True)[0],'working')
+  self.node(5,'assistant','stop',parent=4);self.assertEqual(status.classify(self.db,'park',5,True)[1],'message-5')
+ def test_quoted_interruption_text_is_not_native_cancellation(self):
+  self.node(1,'user')
+  self.db.execute('UPDATE message_nodes SET chat_message=?',(json.dumps({'role':'user','content':'[Response interrupted by user]','metadata':{'is_user_input':True,'telemetry':{'source':'response_interrupted'}}}),));self.db.commit()
+  self.assertEqual(status.classify(self.db,'park',1,True)[0],'working')
+ def test_cached_observer_notices_cancellation_while_shared_agent_stays_alive(self):
+  self.node(1,'user');r=status.Observer(self.path)
+  self.assertEqual(r.read({'park':12},{})[0]['state'],'working')
+  self.node(2,'system',parent=1)
+  self.db.execute('UPDATE message_nodes SET chat_message=? WHERE node_id=2',(json.dumps({'role':'system','metadata':{'telemetry':{'source':'response_interrupted'}}}),));self.db.commit()
+  cancelled=r.read({'park':12},{})[0]
+  self.assertEqual(cancelled['state'],'idle');self.assertIsNone(cancelled['completion']);r.close()
 if __name__=='__main__':unittest.main()

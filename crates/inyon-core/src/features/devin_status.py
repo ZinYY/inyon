@@ -66,6 +66,12 @@ def classify(db, sid, head, alive):
         if not row:
             return 'unknown', None, None
         msg = obj(row[1]); role = msg.get('role'); meta = msg.get('metadata') or {}
+        telemetry = meta.get('telemetry') or {}
+        if role == 'system' and isinstance(telemetry, dict) and telemetry.get('source') == 'response_interrupted':
+            # A shared Desktop Agent stays alive after cancelling one session.
+            # This native marker ends that turn, without a successful completion
+            # token. Never walk past it and revive the preceding user request.
+            return 'idle', None, None
         if role == 'assistant':
             if meta.get('finish_reason') in ('stop', 'end_turn') and not msg.get('tool_calls'):
                 content = msg.get('content') or []
