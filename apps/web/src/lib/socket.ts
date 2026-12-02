@@ -497,6 +497,9 @@ export class HubConn {
         return m
       case 'term.data':
       case 'pong':
+      // Resumable notification envelopes are opt-in; the web app uses legacy notices.
+      case 'notification.event':
+      case 'notification.sync':
         return m
       case 'chat.reset':
       case 'chat.info':
