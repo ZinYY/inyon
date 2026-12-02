@@ -7,7 +7,8 @@
       "effort": "medium",
       "inputVisible": true,
       "mode": "default",
-      "activity": "Generating"
+      "activity": "Generating",
+      "background": null
     }
   },
   "120": {
@@ -18,7 +19,8 @@
       "effort": "medium",
       "inputVisible": true,
       "mode": "default",
-      "activity": "Generating"
+      "activity": "Generating",
+      "background": null
     }
   },
   "auto": {
@@ -29,7 +31,8 @@
       "effort": "medium",
       "inputVisible": true,
       "mode": "default",
-      "activity": "Generating"
+      "activity": "Generating",
+      "background": null
     }
   }
 }

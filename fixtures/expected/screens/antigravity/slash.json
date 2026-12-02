@@ -7,7 +7,8 @@
       "effort": "high",
       "inputVisible": true,
       "draft": "/",
-      "mode": "default"
+      "mode": "default",
+      "background": null
     }
   },
   "120": {
@@ -18,7 +19,8 @@
       "effort": "high",
       "inputVisible": true,
       "draft": "/",
-      "mode": "default"
+      "mode": "default",
+      "background": null
     }
   },
   "auto": {
@@ -29,7 +31,8 @@
       "effort": "high",
       "inputVisible": true,
       "draft": "/",
-      "mode": "default"
+      "mode": "default",
+      "background": null
     }
   }
 }

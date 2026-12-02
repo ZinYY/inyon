@@ -6,7 +6,8 @@
       "model": "Gemini 3.8 Flash",
       "effort": "high",
       "inputVisible": true,
-      "mode": "default"
+      "mode": "default",
+      "background": null
     }
   },
   "120": {
@@ -16,7 +17,8 @@
       "model": "Gemini 3.8 Flash",
       "effort": "high",
       "inputVisible": true,
-      "mode": "default"
+      "mode": "default",
+      "background": null
     }
   },
   "auto": {
@@ -26,7 +28,8 @@
       "model": "Gemini 3.8 Flash",
       "effort": "high",
       "inputVisible": true,
-      "mode": "default"
+      "mode": "default",
+      "background": null
     }
   }
 }

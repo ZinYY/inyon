@@ -8,6 +8,7 @@
     "effort": "high",
     "remote": null,
     "inputVisible": true,
-    "mode": "default"
+    "mode": "default",
+    "background": null
   }
 }

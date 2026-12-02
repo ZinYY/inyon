@@ -7,7 +7,8 @@
       "effort": "high",
       "remote": "https://antigravity.google.com/r/77637f21-f314-468d-9258-23b644a606f9-v2?p=c%2F5a9bbba1",
       "inputVisible": true,
-      "mode": "default"
+      "mode": "default",
+      "background": null
     }
   },
   "120": {
@@ -18,7 +19,8 @@
       "effort": "high",
       "remote": "https://antigravity.google.com/r/77637f21-f314-468d-9258-23b644a606f9-v2?p=c%2F5a",
       "inputVisible": true,
-      "mode": "default"
+      "mode": "default",
+      "background": null
     }
   },
   "auto": {
@@ -29,7 +31,8 @@
       "effort": "high",
       "remote": "https://antigravity.google.com/r/77637f21-f314-468d-9258-23b644a606f9-v2?p=c%2F5a9bbba1",
       "inputVisible": true,
-      "mode": "default"
+      "mode": "default",
+      "background": null
     }
   }
 }

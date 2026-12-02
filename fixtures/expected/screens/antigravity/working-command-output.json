@@ -7,7 +7,8 @@
       "effort": "high",
       "inputVisible": true,
       "mode": "default",
-      "activity": "Running command"
+      "activity": "Running command",
+      "background": null
     }
   },
   "120": {
@@ -18,7 +19,8 @@
       "effort": "high",
       "inputVisible": true,
       "mode": "default",
-      "activity": "Running command"
+      "activity": "Running command",
+      "background": null
     }
   },
   "auto": {
@@ -29,7 +31,8 @@
       "effort": "high",
       "inputVisible": true,
       "mode": "default",
-      "activity": "Running command"
+      "activity": "Running command",
+      "background": null
     }
   }
 }

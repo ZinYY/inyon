@@ -10,7 +10,8 @@
       "activity": "Generating",
       "queue": [
         "Then say done."
-      ]
+      ],
+      "background": null
     }
   },
   "120": {
@@ -24,7 +25,8 @@
       "activity": "Generating",
       "queue": [
         "Then say done."
-      ]
+      ],
+      "background": null
     }
   },
   "auto": {
@@ -38,7 +40,8 @@
       "activity": "Generating",
       "queue": [
         "Then say done."
-      ]
+      ],
+      "background": null
     }
   }
 }
