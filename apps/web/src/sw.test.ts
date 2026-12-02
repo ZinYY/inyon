@@ -7,7 +7,7 @@ const source = readFileSync(path.join(import.meta.dir, '../public/sw.js'), 'utf8
 const ORIGIN = 'https://hub.example'
 
 /** The worker running in a stand-in browser: a cache store, and its install and activate events. */
-function worker(assets: string[], store = new Map<string, Map<string, true>>(), windows: { url: string; focus(): Promise<void>; postMessage(m: unknown): void }[] = []) {
+function worker(assets: string[], store = new Map<string, Map<string, true>>(), windows: { url: string; focused?: boolean; visibilityState?: string; focus(): Promise<void>; postMessage(m: unknown): void }[] = []) {
   const fetched: string[] = []
   const cache = (name: string) => {
     if (!store.has(name)) store.set(name, new Map())
@@ -26,8 +26,9 @@ function worker(assets: string[], store = new Map<string, Map<string, true>>(), 
   }
   const caches = { open: async (n: string) => cache(n), keys: async () => [...store.keys()], delete: async (n: string) => store.delete(n), match: async () => undefined }
   const handlers: Record<string, (e: any) => void> = {}
+  const notices: { title: string; options: any }[] = []
   const self = {
-    registration: { scope: ORIGIN + '/' },
+    registration: { scope: ORIGIN + '/', showNotification: async (title: string, options: any) => { notices.push({ title, options }) }, getNotifications: async ({ tag }: { tag: string }) => notices.filter((n) => n.options.tag === tag).map((n) => n.options) },
     addEventListener: (ev: string, fn: (e: any) => void) => (handlers[ev] = fn),
     skipWaiting() {},
     clients: { claim: async () => {}, matchAll: async () => windows, openWindow: async (url: string) => void opened.push(url) },
@@ -54,7 +55,12 @@ function worker(assets: string[], store = new Map<string, Map<string, true>>(), 
     handlers.notificationclick!({ notification: { close() {}, data: { href } }, waitUntil: (p: Promise<unknown>) => (pending = p) })
     await pending
   }
-  return { fetched, fire, cached, store, fetchEvent, click, opened }
+  const push = async (payload: any) => {
+    let pending: Promise<unknown> = Promise.resolve()
+    handlers.push!({ data: { json: () => payload }, waitUntil: (p: Promise<unknown>) => { pending = p } })
+    await pending
+  }
+  return { fetched, fire, cached, store, fetchEvent, click, opened, push, notices }
 }
 
 test('installing caches the shell and every file of the build', async () => {
@@ -111,4 +117,24 @@ test('an open app is told the path, and nothing from another site', async () => 
   await w.click('//evil.example/x')
   expect(told).toEqual([{ t: 'open', href: '/m/box/p/3' }, { t: 'open', href: '/' }])
   expect(w.opened).toEqual([])
+})
+
+
+test('pushes reach the system when another page is focused, and only the focused target suppresses them', async () => {
+  const win = { url: ORIGIN + '/', focused: true, visibilityState: 'visible', focus: async () => {}, postMessage: () => {} }
+  const w = worker([], undefined, [win])
+  const payload = { title: 'Walk ready', body: 'Enjoy the waterfront.', kind: 'done', tag: 'box:3', href: '/m/box/p/3' }
+  await w.push(payload)
+  expect(w.notices).toHaveLength(1)
+  await w.push(payload)
+  expect(w.notices).toHaveLength(1)
+  win.url = ORIGIN + '/m/box/p/3'
+  await w.push({ ...payload, title: 'Already reading this' })
+  expect(w.notices).toHaveLength(1)
+  win.focused = false
+  await w.push({ ...payload, title: 'Chrome is behind another app' })
+  expect(w.notices).toHaveLength(2)
+  win.focused = true
+  await w.push({ ...payload, kind: 'test', title: 'Explicit test' })
+  expect(w.notices).toHaveLength(3)
 })

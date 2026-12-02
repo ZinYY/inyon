@@ -173,7 +173,10 @@ pub fn push_request(sub: &Subscription, payload: &serde_json::Value, v: &Vapid, 
 
 /// Sends one message.
 pub async fn send_push(sub: &Subscription, payload: &serde_json::Value, v: &Vapid) -> Result<Sent, String> {
-    send_push_with(sub, payload, v, |r| async move { Ok(crate::http::fetch("POST", r.url, r.headers, Some(r.body), Duration::from_secs(60)).await?.status) }).await
+    let proxy = std::env::var("INYON_PUSH_PROXY").ok().filter(|p| !p.trim().is_empty());
+    send_push_with(sub, payload, v, |r| async move {
+        Ok(crate::http::fetch_with_proxy("POST", r.url, r.headers, Some(r.body), Duration::from_secs(30), proxy).await?.status)
+    }).await
 }
 
 /// `send_push` with the request made by `fetch` (the TS's `o.fetch`), which answers its status.

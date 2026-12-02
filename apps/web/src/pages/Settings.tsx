@@ -15,11 +15,12 @@ import { CustomAgentRows } from '../components/CustomAgents.tsx'
 import { CompanionRows } from '../components/CompanionAgent.tsx'
 import { HostDot, hostLine, sshAddress } from '../components/ui/status.tsx'
 import { askNativeNotifications, isNative, nativeNotificationsOn, nativeNotify, plugin } from '../lib/native.ts'
-import { isHosted, publicFile } from '../lib/base.ts'
+import { isHosted } from '../lib/base.ts'
 import { allowBackground, batteryUnrestricted, keepAliveSupported, keepAliveWanted, setKeepAlive } from '../lib/keepalive.ts'
 import { copyText } from '../lib/clipboard.ts'
 import { appleMobile, standalone } from '../lib/install.ts'
-import { enablePush, pushSupported, testPush } from '../lib/push.ts'
+import { enablePush, pushSupported, testPush, usePushStatus } from '../lib/push.ts'
+import { showBrowserNotification } from '../lib/browserNotifications.ts'
 import { authorizeCommand, canSsh, isPhone } from '../lib/phone.ts'
 import { UploadsCard } from './Machines.tsx'
 import { Logo } from '../components/AppShell.tsx'
@@ -363,10 +364,21 @@ export function Settings() {
   const setAuthed = useStore((s) => s.setAuthed)
   const [hub, setHub] = useState<HubSettings | null>(null)
   const native = isNative()
+  const authed = useStore((s) => s.authed)
+  const push = usePushStatus()
+  const [testing, setTesting] = useState(false)
   const [perm, setPerm] = useState<string>(native ? 'default' : typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
   useEffect(() => {
-    if (native) void nativeNotificationsOn().then((on) => on !== undefined && setPerm(on ? 'granted' : 'default'))
+    const refresh = () => {
+      if (native) void nativeNotificationsOn().then((on) => on !== undefined && setPerm(on ? 'granted' : 'default'))
+      else setPerm(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission)
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh) }
   }, [native])
+  useEffect(() => { if (!native && perm === 'granted' && authed && pushSupported()) void enablePush() }, [native, perm, authed])
   const secure = native || window.isSecureContext
   const allow = () =>
     native
@@ -377,20 +389,25 @@ export function Settings() {
           if (p === 'granted') void enablePush()
         })
   /** Shows what a notification looks like here, so you know they get through. */
-  const testNotification = async () => {
+  const testNotification = async (background = false) => {
+    if (testing) return
+    setTesting(true)
     const title = 'Inyon'
-    const body = 'Notifications work. You\u2019ll get one when an agent finishes or needs you.'
-    // through the browser's push service, the way they arrive while Inyon is closed
-    if (!native && pushSupported() && (await testPush()) > 0) return toast({ title: 'Test sent', body: 'It went through your browser\u2019s push service.', tone: 'success' })
-    if (native ? await nativeNotify(title, body, '/settings#notifications', 'test', 'done') : (() => {
-      try {
-        new Notification(title, { body, tag: 'test', icon: publicFile('icon-192.png'), badge: publicFile('badge-96.png') })
-        return true
-      } catch {
-        return false
+    const body = 'This is an Inyon system notification.'
+    try {
+      if (background) {
+        const sent = await testPush()
+        return toast(sent > 0
+          ? { title: 'Background push accepted', body: 'The push service accepted the test. Check your system notification center for delivery.', tone: 'success' }
+          : { title: 'Background push failed', body: 'The hub could not deliver this test to the push service. Check its network connection or retry setup.', tone: 'error' })
       }
-    })()) toast({ title: 'Test notification sent', tone: 'success' })
-    else toast({ title: "Couldn't show a notification", body: 'Check that notifications are allowed for Inyon in your settings.', tone: 'error' })
+      const sent = native ? await nativeNotify(title, body, '/settings#notifications', 'test', 'done') : await showBrowserNotification(title, body, '/settings#notifications', 'test', 'test')
+      toast(sent
+        ? { title: 'System notification requested', body: 'Check your system notification center. If nothing appears, allow Chrome/Inyon in system settings and check Do Not Disturb or Focus.', tone: 'success' }
+        : { title: "Couldn't show a notification", body: 'Allow this site in the browser and Chrome/Inyon in system notification settings.', tone: 'error' })
+    } catch {
+      toast({ title: 'Notification test failed', body: 'Check the connection and notification permissions, then try again.', tone: 'error' })
+    } finally { setTesting(false) }
   }
 
   useEffect(() => {
@@ -551,18 +568,27 @@ export function Settings() {
             <Row label="When a page moves on" hint="A notice when a task on a page's progress board is done.">
               <Toggle on={settings.notifyPages} onChange={(notifyPages) => set({ notifyPages })} label="Page notices" />
             </Row>
-            <Row label={<span className="flex items-center gap-2"><Bell className="size-4 text-fg-3" /> System notifications</span>} hint={!secure ? 'Browsers only allow these over HTTPS or in the installed app. In-app notices still work.' : perm === 'unsupported' && appleMobile() && !standalone() ? 'On iPhone, add Inyon to the Home Screen to get these' : perm === 'granted' ? (pushSupported() ? 'On for this device, also while Inyon is closed' : 'On for this device') : perm === 'denied' ? 'Turned off in your phone\'s settings for Inyon' : 'Alerts when an agent needs you, even with Inyon closed'}>
+            <Row label={<span className="flex items-center gap-2"><Bell className="size-4 text-fg-3" /> System notifications</span>} hint={!secure ? 'Browsers only allow these over HTTPS or in the installed app. In-app notices still work.' : perm === 'unsupported' && appleMobile() && !standalone() ? 'On iPhone, add Inyon to the Home Screen to get these' : perm === 'granted' ? 'Browser permission granted. Also allow Chrome/Inyon in system notification settings; Focus or Do Not Disturb can silence alerts.' : perm === 'denied' ? 'Blocked. Allow this site in your browser, and Chrome/Inyon in system notification settings.' : 'Allow system alerts when an agent finishes or needs you.'}>
               {perm !== 'granted' && perm !== 'unsupported' && perm !== 'denied' && secure && (
                 <button type="button" onClick={allow} className="h-8 rounded-full border border-line bg-elev px-3.5 shadow-card text-[13px] font-medium hover:bg-hover">
                   Allow
                 </button>
               )}
               {perm === 'granted' && (
-                <button type="button" onClick={testNotification} className="h-8 rounded-full border border-line bg-elev px-3.5 shadow-card text-[13px] font-medium hover:bg-hover">
-                  Send a test
+                <button type="button" disabled={testing} onClick={() => void testNotification()} className="h-8 rounded-full border border-line bg-elev px-3.5 shadow-card text-[13px] font-medium hover:bg-hover disabled:opacity-50">
+                  {testing ? 'Testing…' : 'Test system notification'}
                 </button>
               )}
             </Row>
+            {!native && perm === 'granted' && pushSupported() && <Row label="Background notifications" hint={push.phase === 'registered'
+              ? 'Subscription registered with the hub. Test delivery before relying on alerts while the app is closed.'
+              : push.phase === 'checking' ? 'Connecting this device to background push…'
+                : push.phase === 'error' ? `Setup failed: ${push.error}. Reconnect and retry.` : 'Background push has not been checked yet.'}>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button size="sm" variant="ghost" disabled={push.phase === 'checking' || testing} onClick={() => void enablePush()}>Retry setup</Button>
+                <Button size="sm" variant="ghost" disabled={testing || push.phase === 'checking'} onClick={() => void testNotification(true)}>Test background push</Button>
+              </div>
+            </Row>}
           </Section>
 
           {keepAliveSupported() && <Background />}

@@ -3,6 +3,13 @@ import { api } from './api.ts'
 import { appHref } from './base.ts'
 import { isNative } from './native.ts'
 import { useStore } from './store.ts'
+import { useSyncExternalStore } from 'react'
+
+type PushState = { phase: 'idle' | 'checking' | 'registered' | 'error'; error?: string }
+let pushState: PushState = { phase: 'idle' }
+const listeners = new Set<() => void>()
+const status = (s: PushState) => { pushState = s; for (const fn of listeners) fn() }
+export const usePushStatus = () => useSyncExternalStore((fn) => { listeners.add(fn); return () => { listeners.delete(fn) } }, () => pushState)
 
 /**
  * Notifications while Inyon is closed, in a browser or as an installed web app (the Android app
@@ -19,7 +26,7 @@ import { useStore } from './store.ts'
 
 /** Safari only has push for an app added to the Home Screen; elsewhere it needs HTTPS and a worker. */
 export const pushSupported = () =>
-  !isNative() && typeof window !== 'undefined' && window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
+  !isNative() && typeof window !== 'undefined' && window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined'
 
 const KEY = 'inyon.push-vapid'
 const unb64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
@@ -47,13 +54,20 @@ async function vapidKey(): Promise<{ jwk: JsonWebKey; raw: Uint8Array<ArrayBuffe
 const same = (a: ArrayBuffer | null | undefined, b: Uint8Array) => !!a && a.byteLength === b.length && new Uint8Array(a).every((v, i) => v === b[i])
 
 async function worker() {
-  return Promise.race([navigator.serviceWorker.ready, new Promise<undefined>((r) => setTimeout(r, 10_000, undefined))])
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try { return await Promise.race([navigator.serviceWorker.ready, new Promise<undefined>((r) => { timer = setTimeout(r, 10_000, undefined) })]) }
+  finally { clearTimeout(timer) }
 }
 
 /** Subscribes (or reuses the subscription) and hands it over; the endpoint, or why not. */
 export function enablePush(done = useStore.getState().settings.notifyDone, pages = useStore.getState().settings.notifyPages): Promise<{ endpoint?: string; error?: string }> {
   // one at a time: an older registration landing last would put back a switch just turned off
-  const run = registering.then(() => register(done, pages))
+  const run = registering.then(async () => {
+    status({ phase: 'checking' })
+    const result = await register(done, pages)
+    status(result.endpoint ? { phase: 'registered' } : { phase: 'error', error: result.error })
+    return result
+  })
   registering = run.catch(() => {})
   return run
 }
@@ -109,19 +123,55 @@ export async function testPush() {
 export function watchPush() {
   if (!pushSupported()) return
   // a tapped notification, with the app already open: go to its session
-  navigator.serviceWorker.addEventListener('message', (e) => {
+  const opened = (e: MessageEvent) => {
     if (e.data?.t !== 'open' || typeof e.data.href !== 'string' || !/^\/(?![/\\])/.test(e.data.href)) return
     window.history.pushState({}, '', appHref(e.data.href))
     window.dispatchEvent(new PopStateEvent('popstate'))
-  })
+  }
+  navigator.serviceWorker.addEventListener('message', opened)
   let { notifyDone: done, notifyPages: pages } = useStore.getState().settings
+  let authed = useStore.getState().authed
+  let connected = useStore.getState().connected
+  let last = 0, retries = 0
+  let busy = false, stopped = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const attempt = async (force = false) => {
+    if (stopped || busy || useStore.getState().authed !== true || Notification.permission !== 'granted' || (!force && Date.now() - last < 60_000)) return
+    clearTimeout(timer)
+    last = Date.now()
+    busy = true
+    const result = await enablePush(done, pages)
+    busy = false
+    if (stopped) return
+    if (result.error && !['unsupported', 'not allowed'].includes(result.error) && retries < 3) {
+      timer = setTimeout(() => void attempt(true), [5000, 30000, 120000][retries++])
+    } else if (!result.error) retries = 0
+  }
+  const resume = () => { if (document.visibilityState === 'visible') void attempt() }
+  const online = () => { retries = 0; void attempt(true) }
   // a computer was removed (crates/inyon-phone/src/web.rs)
-  window.addEventListener('inyon:push-rotate', () => void rotatePush(done))
-  void enablePush(done, pages)
-  useStore.subscribe((s) => {
-    if (s.settings.notifyDone === done && s.settings.notifyPages === pages) return
+  const rotate = () => void rotatePush(done)
+  window.addEventListener('inyon:push-rotate', rotate)
+  window.addEventListener('online', online)
+  window.addEventListener('focus', resume)
+  document.addEventListener('visibilitychange', resume)
+  void attempt(true)
+  const unsubscribe = useStore.subscribe((s) => {
+    const changed = s.settings.notifyDone !== done || s.settings.notifyPages !== pages
+    const ready = (s.authed === true && authed !== true) || (s.connected && !connected)
     ;({ notifyDone: done, notifyPages: pages } = s.settings)
-    void enablePush(done, pages)
+    authed = s.authed
+    connected = s.connected
+    if (changed) void enablePush(done, pages)
+    else if (ready) { retries = 0; void attempt(true) }
   })
+  return () => {
+    stopped = true; clearTimeout(timer); unsubscribe()
+    navigator.serviceWorker.removeEventListener('message', opened)
+    window.removeEventListener('inyon:push-rotate', rotate)
+    window.removeEventListener('online', online)
+    window.removeEventListener('focus', resume)
+    document.removeEventListener('visibilitychange', resume)
+  }
 }
 

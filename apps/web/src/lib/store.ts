@@ -4,7 +4,8 @@ import { socket, type Tagged } from './socket.ts'
 import { splitHostId, tellApart } from './hubs.ts'
 import { haptic } from './haptics.ts'
 import { clearNativeNotification, isNative, nativeNotify, type NotifyAnswers } from './native.ts'
-import { appHref, publicFile, routeOf } from './base.ts'
+import { closeBrowserNotification, showBrowserNotification } from './browserNotifications.ts'
+import { routeOf } from './base.ts'
 
 import { settle, PENDING_MS, type PendingMessage } from './pending.ts'
 import { reuse } from './reuse.ts'
@@ -400,12 +401,8 @@ function choicesFor(host: string, pane: string): NotifyAnswers | undefined {
 
 /** Sessions with a "needs you" notification up, by tag. */
 const asking = new Map<string, { host: string; pane: string }>()
-/** The browser's notifications (outside the phone app), by the same tags, so they can be taken back. */
-const shown = new Map<string, Notification>()
-
 function closeShown(tag: string) {
-  shown.get(tag)?.close()
-  shown.delete(tag)
+  void closeBrowserNotification(tag)
 }
 
 /**
@@ -449,7 +446,7 @@ function notify(m: Extract<ServerMsg, { t: 'notify' }>) {
   if (m.kind === 'done' && !settings.notifyDone) return
   // don't toast about the conversation you're looking at
   // its chat, not its terminal (?view=terminal), shows the reply already
-  const here = routeOf(location.pathname) === href && new URLSearchParams(location.search).get('view') !== 'terminal' && document.visibilityState === 'visible'
+  const here = routeOf(location.pathname) === href && new URLSearchParams(location.search).get('view') !== 'terminal' && document.visibilityState === 'visible' && (isNative() || document.hasFocus())
   if (!here) toast({ title: m.title, body: m.body, tone: m.kind === 'waiting' || m.kind === 'offline' ? 'warn' : 'success', href, agent: m.agent })
   const tag = notifyTag(m.host, machine ? undefined : m.pane)
   // two short pulses when an agent needs you or finishes, once per prompt; a buzz for a lost machine
@@ -471,27 +468,11 @@ function notify(m: Extract<ServerMsg, { t: 'notify' }>) {
     }, ANSWERS_WAIT_MS)
     return
   }
-  if (document.visibilityState === 'hidden' && 'Notification' in window && Notification.permission === 'granted') {
+  if (!here && !isNative() && 'Notification' in window && Notification.permission === 'granted') {
     if (m.kind === 'waiting') asking.set(tag, { host: m.host, pane: m.pane })
     else asking.delete(tag)
-    browserNotice(m.title, m.body, href, tag)
+    void showBrowserNotification(m.title, m.body, href, tag, m.kind)
   }
-}
-
-/** A notification from the browser itself (outside the phone app); tapping it opens `href`. */
-function browserNotice(title: string, body: string, href: string, tag: string) {
-  try {
-    closeShown(tag)
-    const n = new Notification(title, { body, tag, icon: publicFile('icon-192.png'), badge: publicFile('badge-96.png') })
-    shown.set(tag, n)
-    n.onclose = () => shown.get(tag) === n && shown.delete(tag)
-    n.onclick = () => {
-      closeShown(tag)
-      window.focus()
-      window.history.pushState({}, '', appHref(href))
-      window.dispatchEvent(new PopStateEvent('popstate'))
-    }
-  } catch {}
 }
 
 /**
@@ -502,12 +483,12 @@ function pageNotify(m: Extract<ServerMsg, { t: 'page.notify' }>) {
   if (!useStore.getState().settings.notifyPages) return
   const href = `/pages/${encodeURIComponent(m.host)}/${m.slug}`
   const tag = `page:${m.host}/${m.slug}`
-  if (document.visibilityState === 'visible') {
+  if (document.visibilityState === 'visible' && (isNative() || document.hasFocus())) {
     if (routeOf(location.pathname) !== href) toast({ title: m.title, body: m.body, tone: 'success', href })
     return
   }
   if (isNative()) return void nativeNotify(m.title, m.body, href, tag, 'page')
-  if ('Notification' in window && Notification.permission === 'granted') browserNotice(m.title, m.body, href, tag)
+  if ('Notification' in window && Notification.permission === 'granted') void showBrowserNotification(m.title, m.body, href, tag, 'page')
 }
 
 socket.on(onMessage)

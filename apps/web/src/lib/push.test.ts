@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import { api } from './api.ts'
-import { enablePush, rotatePush } from './push.ts'
+import { useStore } from './store.ts'
+import { enablePush, rotatePush, watchPush } from './push.ts'
 
 // A browser with push: its service worker's push manager, which keeps one subscription tied to
 // the key it was made with.
@@ -22,7 +23,7 @@ function browserWithPush() {
     },
   }
   Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
-  Object.defineProperty(navigator, 'serviceWorker', { value: { ready: Promise.resolve({ pushManager }) }, configurable: true })
+  Object.defineProperty(navigator, 'serviceWorker', { value: { ready: Promise.resolve({ pushManager }), addEventListener() {}, removeEventListener() {} }, configurable: true })
   ;(window as any).PushManager = class {}
   ;(window as any).Notification = { permission: 'granted' }
   return { ended, key: () => new Uint8Array(sub!.options.applicationServerKey) }
@@ -95,4 +96,22 @@ test('registrations reach the computers one at a time, in the order the switches
   await Promise.all([enablePush(true, true), enablePush(true, false)])
   expect(most).toBe(1)
   expect(sent).toEqual([true, false])
+})
+
+
+test('push setup waits for login and retries after reconnect instead of silently staying unregistered', async () => {
+  browserWithPush()
+  useStore.setState({ authed: false, connected: false })
+  const stop = watchPush()
+  try {
+    await new Promise((r) => setTimeout(r, 0))
+    expect((api.push as any).mock.calls.length).toBe(0)
+    ;(api.push as any).mockImplementationOnce(async () => { throw new Error('connection interrupted') })
+    useStore.setState({ authed: true })
+    await new Promise((r) => setTimeout(r, 30))
+    expect((api.push as any).mock.calls.length).toBe(1)
+    useStore.setState({ connected: true })
+    await new Promise((r) => setTimeout(r, 30))
+    expect((api.push as any).mock.calls.length).toBe(2)
+  } finally { stop?.() }
 })

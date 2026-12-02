@@ -375,6 +375,24 @@ pub async fn fetch(method: &'static str, url: String, headers: Vec<(String, Stri
     .map_err(|e| e.to_string())?
 }
 
+/// An explicit proxy for one outbound request, without changing the routing of hub/node
+/// connections. Certificate validation and the normal connection/stall bounds still apply.
+pub async fn fetch_with_proxy(method: &'static str, url: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, timeout: Duration, proxy: Option<String>) -> Result<Response, String> {
+    let Some(proxy) = proxy else { return fetch(method, url, headers, body, timeout).await };
+    tokio::task::spawn_blocking(move || {
+        let h: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        request_via_proxy(method, &url, &h, body.as_deref(), timeout, &proxy)
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn request_via_proxy(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout: Duration, proxy: &str) -> Result<Response, String> {
+    // Don't echo a malformed proxy URI: it may contain credentials.
+    let proxy = ureq::Proxy::new(proxy).map_err(|_| "Invalid outbound proxy configuration".to_string())?;
+    let limits = Limits::new(timeout);
+    let agent = timed_agent(config(false).proxy(Some(proxy)), limits);
+    request_with(agent, &limits, method, url, headers, body, false)
+}
+
 /// `request_to` on a blocking thread, for async code.
 pub async fn fetch_to(url: String, headers: Vec<(String, String)>, timeout: Duration, addrs: Vec<std::net::SocketAddr>) -> Result<Response, String> {
     tokio::task::spawn_blocking(move || {
@@ -705,5 +723,40 @@ mod timeout_tests {
     fn short_requests_keep_their_own_total() {
         assert_eq!(Limits::new(Duration::from_millis(700)), Limits { total: Duration::from_millis(700), connect: Duration::from_millis(700), stall: Duration::from_millis(700) });
         assert_eq!(Limits::new(DOWNLOAD_TIME), Limits { total: DOWNLOAD_TIME, connect: CONNECT_TIMEOUT, stall: STALL_TIMEOUT });
+    }
+}
+
+#[cfg(test)]
+mod push_proxy_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn an_explicit_proxy_receives_connect_without_resolving_the_push_host_locally() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                if let Ok((stream, _)) = listener.accept() { break stream; }
+                if std::time::Instant::now() >= until { return; }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut request = vec![];
+            let mut byte = [0];
+            while request.len() < 4096 && stream.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+                if request.ends_with(b"\r\n\r\n") { break; }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&request).into_owned());
+            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        let result = request_via_proxy("POST", "https://push.example.invalid/message", &[], Some(b"encrypted"), Duration::from_secs(3), &format!("http://{address}"));
+        assert!(result.is_err(), "a failed CONNECT cannot count as delivery");
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().starts_with("CONNECT push.example.invalid:443 HTTP/1.1"));
+        server.join().unwrap();
     }
 }

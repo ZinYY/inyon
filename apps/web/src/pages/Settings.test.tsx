@@ -375,3 +375,46 @@ describe('Put idle agents to sleep', () => {
     act(() => emit({ t: 'overview', hosts: [] }))
   })
 })
+
+
+test('system tests use persistent PWA notifications and a failed background push is not reported as success', async () => {
+  const previous = (window as any).Notification
+  const previousWorker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
+  const previousSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext')
+  const previousPush = (window as any).PushManager
+  let shown = 0
+  class MobileNotification {
+    static permission = 'granted'
+    constructor() { throw new TypeError('constructor unsupported on mobile') }
+  }
+  ;(window as any).Notification = MobileNotification
+  ;(globalThis as any).Notification = MobileNotification
+  ;(window as any).PushManager = class {}
+  Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true })
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { ready: Promise.resolve({
+    showNotification: async () => { shown++ }, getNotifications: async () => [],
+    pushManager: { getSubscription: async () => { throw new Error('push service unavailable') } },
+  }) } })
+  try {
+    await render(page())
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test system notification' }))
+    await flush()
+    expect(shown).toBe(1)
+    expect(useStore.getState().toasts.at(-1)?.title).toBe('System notification requested')
+    await user.click(screen.getByRole('button', { name: 'Test background push' }))
+    await flush()
+    expect(useStore.getState().toasts.at(-1)?.title).toBe('Background push failed')
+    expect(screen.getByText(/Setup failed: push service unavailable/)).toBeTruthy()
+    expect(screen.queryByText('On for this device, also while Inyon is closed')).toBeNull()
+  } finally {
+    if (previous === undefined) { delete (window as any).Notification; delete (globalThis as any).Notification }
+    else { (window as any).Notification = previous; (globalThis as any).Notification = previous }
+    if (previousWorker) Object.defineProperty(navigator, 'serviceWorker', previousWorker)
+    else delete (navigator as any).serviceWorker
+    if (previousSecure) Object.defineProperty(window, 'isSecureContext', previousSecure)
+    else delete (window as any).isSecureContext
+    if (previousPush === undefined) delete (window as any).PushManager
+    else (window as any).PushManager = previousPush
+  }
+})

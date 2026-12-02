@@ -444,7 +444,7 @@ describe('notify', () => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
     }
   })
-  test("in a browser tab: an answered question's notification is closed too, and a newer one replaces the old", () => {
+  test("in a browser tab: an answered question's notification is closed too, and a newer one replaces the old", async () => {
     const made: { title: string; tag?: string; closed: boolean }[] = []
     class FakeNotification {
       static permission = 'granted'
@@ -467,11 +467,13 @@ describe('notify', () => {
     try {
       note('waiting', 'first question')
       note('waiting', 'second question')
+      await new Promise((resolve) => setTimeout(resolve, 0))
       expect(made.map((n) => [n.title, n.tag, n.closed])).toEqual([['first question', 'box:%3', true], ['second question', 'box:%3', false]])
       emit({ t: 'overview', hosts: [box('waiting')] })
       expect(made[1].closed).toBe(false)
       // answered on the computer
       emit({ t: 'overview', hosts: [box('working')] })
+      await new Promise((resolve) => setTimeout(resolve, 0))
       expect(made[1].closed).toBe(true)
     } finally {
       ;(window as any).Notification = was

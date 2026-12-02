@@ -73,13 +73,19 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     (async () => {
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-      // the open app shows it itself; Safari ends a subscription whose pushes show nothing, so it always shows
-      if (!APPLE && p.kind !== 'test' && wins.some((w) => w.focused && w.visibilityState === 'visible')) return
+      // Only the focused conversation already shows this reply. Another tab, the overview,
+      // or a Chrome window behind another app must not suppress a system notification.
+      const target = appPath(p.href)
+      if (!APPLE && p.kind !== 'test' && wins.some((w) => w.focused && w.visibilityState === 'visible' && new URL(w.url).pathname === target.pathname && new URL(w.url).searchParams.get('view') !== 'terminal')) return
+      const tag = p.tag || 'inyon'
+      const noticeKey = JSON.stringify([p.kind || 'done', p.title || 'Inyon', p.body || ''])
+      const old = await self.registration.getNotifications({ tag })
+      if (old.some((n) => n.data?.noticeKey === noticeKey && Date.now() - n.data.at < 10000)) return
       await self.registration.showNotification(p.title || 'Inyon', {
         body: p.body || '',
-        tag: p.tag || 'inyon',
+        tag,
         renotify: p.kind === 'waiting',
-        data: { href: p.href || '/' },
+        data: { href: p.href || '/', noticeKey, at: Date.now() },
         icon: BASE + 'icon-192.png',
         badge: BASE + 'badge-96.png',
       })
