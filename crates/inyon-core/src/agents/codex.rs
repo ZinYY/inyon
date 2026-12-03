@@ -217,6 +217,15 @@ const FAST_TIERS: [&str; 2] = ["fast", "priority"];
 /// scan. A turn ending is not an answer. Only question records (never tool output
 /// from unrelated calls) cross SSH, and a new user prompt drops superseded cards.
 const CODEX_STATUS_SCAN: &str = r#"
+# Normal rollout field order puts call_id before output. Avoid matching across
+# potentially megabytes of unrelated command output; nonstandard order falls back.
+{
+  head=substr($0,1,1024)
+  if (index(head, "\"type\":\"response_item\"") && index(head, "\"type\":\"function_call_output\"") && match(head, /"call_id":"[^"]+"/)) {
+    id=substr(head,RSTART+11,RLENGTH-12); if (id in calls) questions=questions $0 "\n"; next
+  }
+}
+
 /"type":"turn_context"/ { context=$0; next }
 /"type":"event_msg"/ && /"thread_settings_applied"/ { settings=$0; next }
 /"type":"response_item"/ {
@@ -239,7 +248,7 @@ END { print context; print settings; print "@@CODEX_QUESTIONS"; printf "%s", que
 /// settings scan; async questions add no remote process, hook or polling loop.
 pub fn codex_status_command(path: &str) -> String {
     format!(
-        r#"[ -r {p} ] || exit 1; stat -c %Y "${{CODEX_HOME:-$HOME/.codex}}/auth.json" 2>/dev/null || stat -f %m "${{CODEX_HOME:-$HOME/.codex}}/auth.json" 2>/dev/null || echo 0; awk {scan} {p} 2>/dev/null; tail -c 400000 {p} 2>/dev/null | grep -E '"token_count"|"turn_context"|"thread_settings_applied"|"type":"compacted"|"type":"(context_)?compaction"' | tail -n 12"#,
+        r#"stat -c %Y "${{CODEX_HOME:-$HOME/.codex}}/auth.json" 2>/dev/null || stat -f %m "${{CODEX_HOME:-$HOME/.codex}}/auth.json" 2>/dev/null || echo 0; awk {scan} {p} 2>/dev/null; tail -c 400000 {p} 2>/dev/null | grep -E '"token_count"|"turn_context"|"thread_settings_applied"|"type":"compacted"|"type":"(context_)?compaction"' | tail -n 12"#,
         p = shq(path), scan = shq(CODEX_STATUS_SCAN)
     )
 }
@@ -1377,7 +1386,6 @@ pub struct CodexStatusRead {
 /// `codexStatus(host, path)`
 pub async fn read_codex_status(host: &Host, path: &str) -> HubResult<CodexStatusRead> {
     let r = host.run(&codex_status_command(path)).await?;
-    if r.code != 0 { return Err(crate::hosts::http_error::HubError::plain("Could not read Codex status")); }
     let (status, permission) = codex_status(&r.stdout);
     Ok(CodexStatusRead { status, permission, pending_questions: codex_pending_questions(&r.stdout) })
 }
