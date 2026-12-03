@@ -16,6 +16,8 @@ type Listener = (msg: Tagged) => void
 
 /** How long the app stays in the background before it stops following chats and most overviews. */
 export const QUIET_AFTER_MS = 15_000
+export const RESUME_PROBE_MS = 3_000
+export const CONNECT_TIMEOUT_MS = 10_000
 
 /**
  * One WebSocket to the hub, shared by the whole app. Reconnects with backoff and replays
@@ -32,6 +34,9 @@ export class Socket {
   private openedAt?: number
   private timer?: ReturnType<typeof setTimeout>
   private pingTimer?: ReturnType<typeof setInterval>
+  private probeTimer?: ReturnType<typeof setTimeout>
+  private handshakeTimer?: ReturnType<typeof setTimeout>
+  private connectingAt = 0
   private started = false
   /** when the hub last said anything; a socket that went quiet is dead even if it looks open */
   private heard = 0
@@ -56,6 +61,7 @@ export class Socket {
     window.addEventListener('online', this.revive)
     window.addEventListener('focus', this.wake)
     window.addEventListener('pageshow', this.wake)
+    document.addEventListener('resume', this.wake)
     document.addEventListener('pointerdown', this.wake, true)
     document.addEventListener('keydown', this.wake, true)
   }
@@ -70,13 +76,37 @@ export class Socket {
 
   private checkConnection() {
     for (const h of this.hubs.values()) h.revive()
-    if (this.ws?.readyState === WebSocket.CONNECTING) return
+    if (this.ws?.readyState === WebSocket.CONNECTING && Date.now() - this.connectingAt < CONNECT_TIMEOUT_MS) return
     // the phone's core runs in this page and can't have dropped: rebuilding it would close open
     // terminals and resend every chat, so only check on it
-    if (this.up && (isPhone() || Date.now() - this.heard < 30000)) return this.raw({ t: 'ping' })
+    if (this.up && this.ws?.readyState === WebSocket.OPEN) {
+      if (isPhone()) return this.raw({ t: 'ping' })
+      return this.probe()
+    }
     clearTimeout(this.timer)
     this.retry = 0
     this.connect()
+  }
+
+  // Background timers and message delivery can pause while the TCP connection survives.
+  // Give it one short round trip before tearing down terminals and chat subscriptions.
+  private probe() {
+    if (this.probeTimer !== undefined) return
+    const ws = this.ws
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = undefined
+      if (!this.started || this.ws !== ws) return
+      if (!isPhone()) dropped(SELF, self(), 'timeout')
+      this.retry = 0
+      this.connect()
+    }, RESUME_PROBE_MS)
+    this.raw({ t: 'ping' })
+  }
+
+  private clearChecks() {
+    clearTimeout(this.probeTimer)
+    clearTimeout(this.handshakeTimer)
+    this.probeTimer = this.handshakeTimer = undefined
   }
 
   // A restored/occluded browser window can deliver input before visibilitychange.
@@ -122,6 +152,8 @@ export class Socket {
 
   stop() {
     this.started = false
+    this.clearChecks()
+    clearInterval(this.pingTimer)
     this.quiet = false
     clearTimeout(this.quietTimer)
     clearTimeout(this.timer)
@@ -168,6 +200,8 @@ export class Socket {
 
   private connect() {
     if (!this.started) return
+    this.clearChecks()
+    clearTimeout(this.timer)
     // one connection at a time: a second one would deliver every message twice
     const old = this.ws
     if (old && old.readyState !== WebSocket.CLOSED) {
@@ -179,8 +213,18 @@ export class Socket {
     // the phone app talks to the core running inside it
     const ws = isPhone() ? new PhoneSocket() : new WebSocket(wsUrl())
     this.ws = ws
+    this.connectingAt = Date.now()
+    this.handshakeTimer = setTimeout(() => {
+      if (!this.started || this.ws !== ws || ws.readyState !== WebSocket.CONNECTING) return
+      // The browser can leave a half-open handshake pending across a network change.
+      // Use the same bounded retry path as a close, without waiting for its TCP timeout.
+      closed({ code: 1006, reason: 'handshake timed out' })
+      ws.onclose = ws.onmessage = ws.onopen = null
+      ws.close()
+    }, CONNECT_TIMEOUT_MS)
     ws.onopen = () => {
       if (this.ws !== ws) return
+      this.clearChecks()
       this.openedAt = Date.now()
       // the phone's core runs in this page: its own computers and hubs are logged one by one
       if (!isPhone()) connLog.up(SELF, self())
@@ -192,16 +236,15 @@ export class Socket {
       clearInterval(this.pingTimer)
       this.pingTimer = setInterval(() => {
         // two pings without an answer: the connection is gone
-        if (Date.now() - this.heard > 55000) {
-          if (!isPhone()) dropped(SELF, self(), 'timeout')
-          return this.connect()
-        }
+        if (Date.now() - this.heard > 55000) return this.probe()
         this.raw({ t: 'ping' })
       }, 25000)
     }
     ws.onmessage = (e: { data: string }) => {
       if (this.ws !== ws) return
       this.heard = Date.now()
+      clearTimeout(this.probeTimer)
+      this.probeTimer = undefined
       let msg: ServerMsg
       try {
         msg = JSON.parse(e.data)
@@ -210,8 +253,9 @@ export class Socket {
       }
       for (const l of this.listeners) l(msg)
     }
-    ws.onclose = (e?: { code?: number; reason?: string }) => {
+    const closed = (e?: { code?: number; reason?: string }) => {
       if (this.ws !== ws) return
+      this.clearChecks()
       clearInterval(this.pingTimer)
       if (!isPhone()) dropped(SELF, self(), 'closed', { code: e?.code, detail: e?.reason })
       this.setUp(false)
@@ -228,6 +272,7 @@ export class Socket {
         window.dispatchEvent(new Event('inyon:signed-out'))
       }).catch(() => {})
     }
+    ws.onclose = closed
   }
 
   private setUp(up: boolean) {

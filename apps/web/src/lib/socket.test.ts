@@ -188,7 +188,7 @@ test("an old socket's sign-in check doesn't relabel the drop of the one after it
 })
 
 describe('in the background', () => {
-  const { Socket, QUIET_AFTER_MS } = realSocketModule
+  const { Socket, QUIET_AFTER_MS, RESUME_PROBE_MS, CONNECT_TIMEOUT_MS } = realSocketModule
   let hidden = false
   beforeEach(() => {
     hidden = false
@@ -296,7 +296,7 @@ describe('in the background', () => {
     expect(ws.sent).toEqual([])
   })
 
-  test('pageshow reconnects a stale socket and replays subscriptions without a visibility event', async () => {
+  test('pageshow probes a stale socket before reconnecting and replaying subscriptions', async () => {
     jest.useFakeTimers()
     const s = new Socket()
     s.start()
@@ -305,10 +305,125 @@ describe('in the background', () => {
     s.subscribeChat('local', '%4')
     jest.setSystemTime(Date.now() + 31000)
     window.dispatchEvent(new Event('pageshow'))
+    expect(self.readyState).toBe(1)
+    expect(self.sent.map((m) => JSON.parse(m)).at(-1)).toEqual({ t: 'ping' })
+    jest.advanceTimersByTime(RESUME_PROBE_MS)
     expect(self.readyState).toBe(3)
     const next = FakeWS.all.filter((w) => !w.url.includes('box:4777')).at(-1)!
     next.open()
     expect(sent(next)).toEqual([{ t: 'sub.chat', host: 'local', pane: '%4' }])
     s.stop()
   })
+
+  test.each(['visibilitychange', 'resume', 'pageshow'])('%s keeps a surviving background socket and the page state', (event) => {
+    jest.useFakeTimers()
+    const s = new Socket()
+    s.start()
+    const self = FakeWS.all.find((w) => !w.url.includes('box:4777'))!
+    self.open()
+    const status: boolean[] = []
+    s.onStatus((up) => status.push(up))
+    s.subscribeChat('local', '%4')
+    // Advancing wall time alone models suspended JS timers, not 2 minutes of active polling.
+    jest.setSystemTime(Date.now() + 120000)
+    const target = event === 'pageshow' ? window : document
+    target.dispatchEvent(new Event(event))
+    self.hear({ t: 'pong' })
+    jest.advanceTimersByTime(RESUME_PROBE_MS + 1)
+    expect(self.readyState).toBe(1)
+    expect(status).toEqual([])
+    expect(sent(self)).toEqual([{ t: 'sub.chat', host: 'local', pane: '%4' }])
+    s.stop()
+  })
+
+  test('repeated foreground input does not postpone the dead-socket probe', () => {
+    jest.useFakeTimers()
+    const s = new Socket()
+    s.start()
+    const self = FakeWS.all.find((w) => !w.url.includes('box:4777'))!
+    self.open()
+    jest.setSystemTime(Date.now() + 120000)
+    window.dispatchEvent(new Event('pageshow'))
+    jest.advanceTimersByTime(RESUME_PROBE_MS - 1)
+    document.dispatchEvent(new Event('pointerdown'))
+    expect(self.sent.map((m) => JSON.parse(m)).filter((m) => m.t === 'ping')).toHaveLength(1)
+    jest.advanceTimersByTime(1)
+    expect(self.readyState).toBe(3)
+    s.stop()
+  })
+
+  test('a recently active but silently lost socket is also checked immediately on return', () => {
+    jest.useFakeTimers()
+    const s = new Socket()
+    s.start()
+    const self = FakeWS.all.find((w) => !w.url.includes('box:4777'))!
+    self.open()
+    flip(true)
+    jest.advanceTimersByTime(1000)
+    flip(false)
+    jest.advanceTimersByTime(RESUME_PROBE_MS)
+    expect(self.readyState).toBe(3)
+    s.stop()
+  })
+
+  test('heartbeat after suspended timers also probes before closing a healthy socket', () => {
+    jest.useFakeTimers()
+    const s = new Socket()
+    s.start()
+    const self = FakeWS.all.find((w) => !w.url.includes('box:4777'))!
+    self.open()
+    jest.setSystemTime(Date.now() + 120000)
+    jest.advanceTimersByTime(25000)
+    expect(self.readyState).toBe(1)
+    self.hear({ t: 'pong' })
+    jest.advanceTimersByTime(RESUME_PROBE_MS)
+    expect(self.readyState).toBe(1)
+    s.stop()
+  })
+
+  test('a hung handshake closes and retries instead of staying Connecting indefinitely', () => {
+    jest.useFakeTimers()
+    const s = new Socket()
+    s.start()
+    const self = FakeWS.all.find((w) => !w.url.includes('box:4777'))!
+    jest.advanceTimersByTime(CONNECT_TIMEOUT_MS - 1)
+    expect(self.readyState).toBe(0)
+    jest.advanceTimersByTime(1)
+    expect(self.readyState).toBe(3)
+    jest.advanceTimersByTime(1000)
+    const next = FakeWS.all.filter((w) => !w.url.includes('box:4777')).at(-1)!
+    expect(next).not.toBe(self)
+    next.open()
+    s.stop()
+  })
+
+  test('returning after suspension immediately replaces an expired handshake', () => {
+    jest.useFakeTimers()
+    const s = new Socket()
+    s.start()
+    const self = FakeWS.all.find((w) => !w.url.includes('box:4777'))!
+    jest.setSystemTime(Date.now() + CONNECT_TIMEOUT_MS + 1)
+    document.dispatchEvent(new Event('resume'))
+    expect(self.readyState).toBe(3)
+    const next = FakeWS.all.filter((w) => !w.url.includes('box:4777')).at(-1)!
+    next.open()
+    jest.advanceTimersByTime(CONNECT_TIMEOUT_MS)
+    expect(next.readyState).toBe(1)
+    s.stop()
+  })
+
+  test('stopping cancels the pending resume probe', () => {
+    jest.useFakeTimers()
+    const s = new Socket()
+    s.start()
+    const self = FakeWS.all.find((w) => !w.url.includes('box:4777'))!
+    self.open()
+    jest.setSystemTime(Date.now() + 120000)
+    window.dispatchEvent(new Event('pageshow'))
+    s.stop()
+    const count = FakeWS.all.length
+    jest.advanceTimersByTime(CONNECT_TIMEOUT_MS * 2)
+    expect(FakeWS.all).toHaveLength(count)
+  })
+
 })
