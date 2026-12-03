@@ -213,12 +213,69 @@ pub fn codex_permission(p: &Value) -> Option<String> {
 /// Codex's faster service tiers, as its settings name them; "default" is the normal speed.
 const FAST_TIERS: [&str; 2] = ["fast", "priority"];
 
-/// The command `codexStatus` runs on a rollout file.
+/// Fold the last settings and the current prompt's async questions during the same
+/// scan. A turn ending is not an answer. Only question records (never tool output
+/// from unrelated calls) cross SSH, and a new user prompt drops superseded cards.
+const CODEX_STATUS_SCAN: &str = r#"
+/"type":"turn_context"/ { context=$0; next }
+/"type":"event_msg"/ && /"thread_settings_applied"/ { settings=$0; next }
+/"type":"response_item"/ {
+  if ($0 ~ /"role":"user"/ && $0 !~ /<send_user_message_question_reply>/ &&
+      $0 !~ /"text":"[[:space:]]*<(environment_context|user_instructions|user_shell_command|codex_internal_context)[ >]|"text":"Side conversation boundary\./) {
+    questions=""; for (id in calls) delete calls[id]; next
+  }
+  if ($0 ~ /"name":"request_user_input_async"/ && match($0, /"call_id":"[^"]+"/)) {
+    id=substr($0,RSTART+11,RLENGTH-12); calls[id]=1; questions=questions $0 "\n"; next
+  }
+  if ($0 ~ /"role":"user"/ && $0 ~ /<send_user_message_question_reply>/) { questions=questions $0 "\n"; next }
+  if ($0 ~ /"type":"function_call_output"/ && match($0, /"call_id":"[^"]+"/)) {
+    id=substr($0,RSTART+11,RLENGTH-12); if (id in calls) questions=questions $0 "\n"
+  }
+}
+END { print context; print settings; print "@@CODEX_QUESTIONS"; printf "%s", questions; print "@@END_QUESTIONS" }
+"#;
+
+/// The command `codexStatus` runs on a rollout file. Reuses its existing full
+/// settings scan; async questions add no remote process, hook or polling loop.
 pub fn codex_status_command(path: &str) -> String {
     format!(
-        r#"stat -c %Y "${{CODEX_HOME:-$HOME/.codex}}/auth.json" 2>/dev/null || stat -f %m "${{CODEX_HOME:-$HOME/.codex}}/auth.json" 2>/dev/null || echo 0; grep -E '"type":"turn_context"|"thread_settings_applied"' {p} 2>/dev/null | awk '/"type":"turn_context"/ {{ context=$0; next }} {{ settings=$0 }} END {{ print context; print settings }}'; tail -c 400000 {p} 2>/dev/null | grep -E '"token_count"|"turn_context"|"thread_settings_applied"|"type":"compacted"|"type":"(context_)?compaction"' | tail -n 12"#,
-        p = shq(path)
+        r#"[ -r {p} ] || exit 1; stat -c %Y "${{CODEX_HOME:-$HOME/.codex}}/auth.json" 2>/dev/null || stat -f %m "${{CODEX_HOME:-$HOME/.codex}}/auth.json" 2>/dev/null || echo 0; awk {scan} {p} 2>/dev/null; tail -c 400000 {p} 2>/dev/null | grep -E '"token_count"|"turn_context"|"thread_settings_applied"|"type":"compacted"|"type":"(context_)?compaction"' | tail -n 12"#,
+        p = shq(path), scan = shq(CODEX_STATUS_SCAN)
     )
+}
+
+/// Use the same normalized calls/answers as Chat. Accepted is only an ACK;
+/// partial replies clear their own question, not the whole call or turn.
+pub fn codex_pending_questions(stdout: &str) -> usize {
+    use inyon_protocol::AssistantBlock;
+    let mut meta = crate::claude::transcript::new_meta();
+    let mut pending: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    let records = stdout.split_once("@@CODEX_QUESTIONS\n").map_or(stdout, |(_, s)| s.split("@@END_QUESTIONS").next().unwrap_or(""));
+    for line in records.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+        if entry.get("type").and_then(Value::as_str) != Some("response_item") { continue; }
+        for item in normalize_codex(&entry, &mut meta) {
+            match item {
+                ChatItem::User { .. } => pending.clear(),
+                ChatItem::Assistant { block: AssistantBlock::ToolUse { id, name, input }, .. }
+                    if name == "AskUserQuestion" && input.get("async") == Some(&Value::Bool(true)) => {
+                    let questions = input.get("questions").and_then(Value::as_array).into_iter().flatten()
+                        .filter_map(|q| q.get("question").and_then(Value::as_str).map(str::to_owned)).collect();
+                    pending.insert(id, questions);
+                }
+                ChatItem::ToolResult { tool_use_id, meta, is_error, .. } => {
+                    if is_error { pending.remove(&tool_use_id); }
+                    else if let Some(answers) = meta.and_then(|m| m.answers) {
+                        if let Some(questions) = pending.get_mut(&tool_use_id) {
+                            questions.retain(|q| !answers.contains_key(q));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    pending.values().map(|q| q.len()).sum()
 }
 
 fn mark_stale(status: &mut AgentStatus, limits: Option<StaleLimits>, context: Option<StaleContext>) {
@@ -1312,6 +1369,7 @@ pub fn codex_history<'a>(host: &'a Host, path: &'a str, _depth: u32) -> futures_
 /// What `codexStatus` reads from a rollout file.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CodexStatusRead {
+    pub pending_questions: usize,
     pub status: Option<AgentStatus>,
     pub permission: Option<String>,
 }
@@ -1319,8 +1377,9 @@ pub struct CodexStatusRead {
 /// `codexStatus(host, path)`
 pub async fn read_codex_status(host: &Host, path: &str) -> HubResult<CodexStatusRead> {
     let r = host.run(&codex_status_command(path)).await?;
+    if r.code != 0 { return Err(crate::hosts::http_error::HubError::plain("Could not read Codex status")); }
     let (status, permission) = codex_status(&r.stdout);
-    Ok(CodexStatusRead { status, permission })
+    Ok(CodexStatusRead { status, permission, pending_questions: codex_pending_questions(&r.stdout) })
 }
 
 #[cfg(test)]

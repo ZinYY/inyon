@@ -177,6 +177,8 @@ struct Mapped {
 /// agent pid → status read from its transcript (Codex)
 #[derive(Debug, Clone)]
 struct CachedStatus {
+    path: String,
+    pending_questions: usize,
     status: Option<AgentStatus>,
     permission: Option<String>,
     at: u64,
@@ -1536,13 +1538,13 @@ impl Registry {
             }
         }
         if proc.kind == AgentKind::Codex {
-            if let Some(path) = info.transcript_path.clone() {
-                let cached = rt.borrow().status_cache.get(&pid).cloned().filter(|c| now_ms().saturating_sub(c.at) <= 8000);
+            if let Some(path) = info.transcript_path.clone().filter(|p| !p.starts_with("codex-side:")) {
+                let cached = rt.borrow().status_cache.get(&pid).cloned().filter(|c| c.path == path && now_ms().saturating_sub(c.at) <= 8000);
                 let c = match cached {
                     Some(c) => c,
                     None => {
                         let s = read_codex_status(host, &path).await?;
-                        let c = CachedStatus { status: s.status, permission: s.permission, at: now_ms() };
+                        let c = CachedStatus { path: path.clone(), pending_questions: s.pending_questions, status: s.status, permission: s.permission, at: now_ms() };
                         rt.borrow_mut().status_cache.insert(pid, c.clone());
                         c
                     }
@@ -1612,7 +1614,8 @@ impl Registry {
         let mode = info.mode.clone();
         p.agent = Some(info);
         if let Some(lines) = screens.get(&p.id) {
-            let sc = parse_host_screen(&host_id, lines, width_of(&p), proc.kind);
+            let mut sc = parse_host_screen(&host_id, lines, width_of(&p), proc.kind);
+            self.retain_codex_questions(rt, host, p.agent.as_ref().unwrap(), was.as_ref(), &mut sc).await;
             rt.borrow_mut().screens.insert(p.id.clone(), sc.clone());
             let hook = live_hook(&pr.borrow(), &p.id);
             apply_screen(&mut p, sc.clone(), host, lines, hook.as_ref(), was.as_ref(), mode);
@@ -2132,7 +2135,8 @@ impl Registry {
             let (Some(pane), Some(lines)) = (self.find_pane(&host_id, id).map(|f| f.pane), screens.get(id)) else { continue };
             let Some(agent) = pane.agent.clone() else { continue };
             let before = to_json(&agent);
-            let sc = parse_host_screen(&host_id, lines, width_of(&pane), agent.kind);
+            let mut sc = parse_host_screen(&host_id, lines, width_of(&pane), agent.kind);
+            self.retain_codex_questions(rt, &host, &agent, Some(&agent), &mut sc).await;
             rt.borrow_mut().screens.insert(id.clone(), sc.clone());
             let hook = rt.borrow().probe.as_ref().and_then(|p| live_hook(&p.borrow(), id));
             let base = self.off_screen_mode(rt, id, &agent);
@@ -2149,6 +2153,38 @@ impl Registry {
             rt.borrow_mut().state.updated_at = now_ms();
             self.diff_notify(rt, &prev);
             self.emit(RegistryEvent::Overview);
+        }
+    }
+
+    /// The TUI drops its async question badge at turn completion. Before publishing
+    /// Waiting -> Idle, confirm the question's answers in the same transcript used
+    /// by Chat. This also runs without a chat subscriber or an Android connection.
+    async fn retain_codex_questions(&self, rt: &Rt, host: &Host, agent: &AgentPaneInfo, was: Option<&AgentPaneInfo>, sc: &mut ScreenState) {
+        if agent.kind != AgentKind::Codex { return; }
+        let Some(path) = agent.transcript_path.as_deref().filter(|p| !p.starts_with("codex-side:")) else { return };
+        let same = was.filter(|w| w.pid == agent.pid && w.session_id == agent.session_id);
+        let disappearing = same.is_some_and(|w| w.state == AgentState::Waiting)
+            && sc.prompt.is_none() && sc.questions.unwrap_or(0) == 0;
+        let mut cached = rt.borrow().status_cache.get(&(agent.pid as i64)).filter(|c| c.path == path).cloned();
+        // The regular poll reads every eight seconds. A disappearing question gets
+        // an earlier check; streaming output cannot spawn unbounded extra scans.
+        if disappearing && cached.as_ref().is_none_or(|c| c.pending_questions == 0 || now_ms().saturating_sub(c.at) >= 8000) {
+            match read_codex_status(host, path).await {
+                Ok(s) => {
+                    let c = CachedStatus { path: path.into(), pending_questions: s.pending_questions,
+                        status: s.status, permission: s.permission, at: now_ms() };
+                    rt.borrow_mut().status_cache.insert(agent.pid as i64, c.clone());
+                    cached = Some(c);
+                }
+                Err(_) => {
+                    // A failed read is not an answer. The next normal poll retries.
+                    sc.questions = Some(sc.questions.unwrap_or(0).max(1));
+                    return;
+                }
+            }
+        }
+        if let Some(c) = cached.filter(|c| c.pending_questions > 0) {
+            sc.questions = Some(sc.questions.unwrap_or(0).max(c.pending_questions as u32));
         }
     }
 

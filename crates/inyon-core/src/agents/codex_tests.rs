@@ -1190,3 +1190,40 @@ fn split_side_focus_selects_one_composer_and_never_replays_parent_context() {
         "history_base":{"thread_id":main,"end_byte_offset":123456}}});
     assert_eq!(codex_history_base(&header.to_string()), None);
 }
+
+#[test]
+fn async_question_status_outlives_turn_and_partial_replies_but_not_a_new_prompt() {
+    use crate::test_support::{sh, TempDir};
+    let dir = TempDir::new("inyon-async-question-status-");
+    let path = dir.path("rollout with spaces.jsonl").to_string_lossy().into_owned();
+    let user = |text: &str| rec("response_item", json!({"type":"message","role":"user","content":[{"type":"input_text","text":text}]}));
+    let ask = |id: &str, titles: &[&str]| rec("response_item", json!({"type":"function_call","name":"request_user_input_async","call_id":id,
+        "arguments":json!({"questions":titles.iter().map(|title| json!({"title":title})).collect::<Vec<_>> ()}).to_string()}));
+    let reply = |id: &str, index: usize, title: &str| user(&format!("<send_user_message_question_reply>\n{}\n</send_user_message_question_reply>",
+        json!([{"questionItemId":json!(["request_user_input_async",id,index]).to_string(),"question":title,"answer":"Balboa Park"}])));
+    let mut rows = vec![user("Plan a walk in San Diego"), ask("q", &["Which park?", "What time?"]),
+        rec("response_item", json!({"type":"function_call_output","call_id":"q","output":"{\"accepted\":true}"})),
+        rec("event_msg", json!({"type":"task_complete","turn_id":"t"}))];
+    let check = |rows: &[Value], expected: usize| {
+        let text = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
+        assert_eq!(codex_pending_questions(&text), expected);
+        dir.write("rollout with spaces.jsonl", &text);
+        let out = sh(&codex_status_command(&path), None, &[]).1;
+        assert_eq!(codex_pending_questions(&out), expected, "{out}");
+        assert!(!out.contains("unrelated command output"));
+    };
+    check(&rows, 2);
+    // Output and finishing another turn cannot answer the question. Question records
+    // still work outside the 400 KB token-count tail without shipping command output.
+    rows.push(rec("response_item", json!({"type":"function_call_output","call_id":"other","output":format!("unrelated command output{}", "x".repeat(450000))})));
+    rows.push(user("<environment_context>San Diego</environment_context>"));
+    check(&rows, 2);
+    rows.push(reply("unrelated", 0, "Which park?")); check(&rows, 2);
+    rows.push(reply("q", 0, "Which park?")); check(&rows, 1);
+    rows.push(reply("q", 0, "Which park?")); check(&rows, 1);
+    rows.push(reply("q", 1, "What time?")); check(&rows, 0);
+    rows.push(ask("next", &["Which beach?"])); check(&rows, 1);
+    rows.push(user("Skip the question and suggest a cafe instead.")); check(&rows, 0);
+    // Quoted tool names in a prompt are never interpreted as a real question.
+    rows.push(user(r#"An example: {"name":"request_user_input_async","call_id":"fake"}"#)); check(&rows, 0);
+}
