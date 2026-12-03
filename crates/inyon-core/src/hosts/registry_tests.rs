@@ -1416,33 +1416,34 @@ fn codex_unanswered_async_question_keeps_overview_waiting_without_a_chat_subscri
         agent.transcript_path = Some("/sessions/thread.jsonl".into());
         pane.agent = Some(agent.clone());
         let mut screen = sc(json!({"working":false,"width":120}));
-        registry().retain_codex_questions(&rt, &host, &agent, Some(&agent), &mut screen).await;
+        registry().retain_codex_questions(&rt, &host, "%1", &agent, Some(&agent), &mut screen).await;
         apply_screen(&mut pane, screen.clone(), &host, &[], None, Some(&agent), None);
         assert_eq!(pane.agent.as_ref().unwrap().state, AgentState::Waiting);
         assert_eq!(pane.agent.as_ref().unwrap().waiting_for.as_deref(), Some("A question is waiting for your answer"));
         let calls = fake.cmds().len();
-        registry().retain_codex_questions(&rt, &host, &agent, Some(&agent), &mut screen).await;
+        registry().retain_codex_questions(&rt, &host, "%1", &agent, Some(&agent), &mut screen).await;
         assert_eq!(fake.cmds().len(), calls, "ordinary screen updates reuse the snapshot");
         // Restart/reconnect: an idle screen still projects the cached pending question.
         let mut idle_agent = agent.clone(); idle_agent.state = AgentState::Idle;
         let mut screen = sc(json!({"working":false,"width":120}));
-        registry().retain_codex_questions(&rt, &host, &idle_agent, None, &mut screen).await;
+        registry().retain_codex_questions(&rt, &host, "%1", &idle_agent, None, &mut screen).await;
         assert_eq!(screen.questions, Some(1));
         // A different session must not inherit the old process's cached question.
         idle_agent.session_id = Some("different".into());
         idle_agent.transcript_path = Some("/sessions/different.jsonl".into());
         let mut screen = sc(json!({"working":false,"width":120}));
-        registry().retain_codex_questions(&rt, &host, &idle_agent, Some(&agent), &mut screen).await;
+        registry().retain_codex_questions(&rt, &host, "%1", &idle_agent, Some(&agent), &mut screen).await;
         assert_eq!(screen.questions, None);
         // Actual answer: after a confirmed reread the waiting state can clear.
         let answer = json!([{"questionItemId":json!(["request_user_input_async","q",0]).to_string(),"question":"Which park in San Diego?","answer":"Balboa Park"}]);
         let reply = json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("<send_user_message_question_reply>{answer}</send_user_message_question_reply>")}]}});
         records.borrow_mut().push_str(&format!("\n{reply}"));
-        rt.borrow_mut().status_cache.clear();
-        let mut screen = sc(json!({"working":false,"width":120}));
-        registry().retain_codex_questions(&rt, &host, &agent, Some(&agent), &mut screen).await;
+        // Even a sub-eight-second reply must leave Waiting before it finishes.
+        rt.borrow_mut().screens.insert("%1".into(), sc(json!({"working":false,"width":120})));
+        let mut screen = sc(json!({"working":true,"width":120}));
+        registry().retain_codex_questions(&rt, &host, "%1", &agent, Some(&agent), &mut screen).await;
         apply_screen(&mut pane, screen, &host, &[], None, Some(&agent), None);
-        assert_eq!(pane.agent.as_ref().unwrap().state, AgentState::Idle);
+        assert_eq!(pane.agent.as_ref().unwrap().state, AgentState::Working);
         assert_eq!(pane.agent.as_ref().unwrap().waiting_for, None);
     });
 }

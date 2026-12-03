@@ -1615,7 +1615,7 @@ impl Registry {
         p.agent = Some(info);
         if let Some(lines) = screens.get(&p.id) {
             let mut sc = parse_host_screen(&host_id, lines, width_of(&p), proc.kind);
-            self.retain_codex_questions(rt, host, p.agent.as_ref().unwrap(), was.as_ref(), &mut sc).await;
+            self.retain_codex_questions(rt, host, &p.id, p.agent.as_ref().unwrap(), was.as_ref(), &mut sc).await;
             rt.borrow_mut().screens.insert(p.id.clone(), sc.clone());
             let hook = live_hook(&pr.borrow(), &p.id);
             apply_screen(&mut p, sc.clone(), host, lines, hook.as_ref(), was.as_ref(), mode);
@@ -2136,7 +2136,7 @@ impl Registry {
             let Some(agent) = pane.agent.clone() else { continue };
             let before = to_json(&agent);
             let mut sc = parse_host_screen(&host_id, lines, width_of(&pane), agent.kind);
-            self.retain_codex_questions(rt, &host, &agent, Some(&agent), &mut sc).await;
+            self.retain_codex_questions(rt, &host, id, &agent, Some(&agent), &mut sc).await;
             rt.borrow_mut().screens.insert(id.clone(), sc.clone());
             let hook = rt.borrow().probe.as_ref().and_then(|p| live_hook(&p.borrow(), id));
             let base = self.off_screen_mode(rt, id, &agent);
@@ -2159,16 +2159,19 @@ impl Registry {
     /// The TUI drops its async question badge at turn completion. Before publishing
     /// Waiting -> Idle, confirm the question's answers in the same transcript used
     /// by Chat. This also runs without a chat subscriber or an Android connection.
-    async fn retain_codex_questions(&self, rt: &Rt, host: &Host, agent: &AgentPaneInfo, was: Option<&AgentPaneInfo>, sc: &mut ScreenState) {
+    async fn retain_codex_questions(&self, rt: &Rt, host: &Host, pane: &str, agent: &AgentPaneInfo, was: Option<&AgentPaneInfo>, sc: &mut ScreenState) {
         if agent.kind != AgentKind::Codex { return; }
         let Some(path) = agent.transcript_path.as_deref().filter(|p| !p.starts_with("codex-side:")) else { return };
         let same = was.filter(|w| w.pid == agent.pid && w.session_id == agent.session_id);
         let disappearing = same.is_some_and(|w| w.state == AgentState::Waiting)
             && sc.prompt.is_none() && sc.questions.unwrap_or(0) == 0;
+        let began = sc.working && rt.borrow().screens.get(pane).is_some_and(|old| !old.working);
         let mut cached = rt.borrow().status_cache.get(&(agent.pid as i64)).filter(|c| c.path == path).cloned();
         // The regular poll reads every eight seconds. A disappearing question gets
-        // an earlier check; streaming output cannot spawn unbounded extra scans.
-        if disappearing && cached.as_ref().is_none_or(|c| c.pending_questions == 0 || now_ms().saturating_sub(c.at) >= 8000) {
+        // an earlier check; starting a new turn also confirms replies immediately,
+        // so a short acknowledgement can still produce its completion notification.
+        // Streaming output reuses the snapshot rather than rescanning every delta.
+        if disappearing && (began || cached.as_ref().is_none_or(|c| c.pending_questions == 0 || now_ms().saturating_sub(c.at) >= 8000)) {
             match read_codex_status(host, path).await {
                 Ok(s) => {
                     let c = CachedStatus { path: path.into(), pending_questions: s.pending_questions,
