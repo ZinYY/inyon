@@ -40,6 +40,36 @@ impl Phone {
 const KEY: &str = "draft-test:%9";
 
 #[test]
+fn agy_failed_stream_replaces_the_draft_for_existing_and_reconnected_chat_subscribers() {
+    run(|| async {
+        let _fake = Fake::install(|_, _, _| ok(""));
+        machine("agy-retry", "local", json!([{"id":"%9","agent":{"kind":"antigravity","pid":7,"state":"working"}}])).borrow_mut().hold_polls();
+        let w = watchers().get("agy-retry", "%9");
+        let phone = Rc::new(Phone::default());
+        w.subscribe(phone.clone());
+        let mut doc = AntigravityDoc::new();
+        let mut meta = crate::claude::transcript::new_meta();
+        doc.apply(&json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"RUNNING","content":"Unfinished San Diego draft"}));
+        w.publish_snapshot(doc.items(&mut meta));
+        assert!(serde_json::to_string(&w.items()).unwrap().contains("Unfinished San Diego draft"));
+        doc.apply(&json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"ERROR","error":"unexpected EOF","content":"Unfinished San Diego draft"}));
+        doc.apply(&json!({"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"Spend the morning in Balboa Park."}));
+        w.publish_snapshot(doc.items(&mut meta));
+        let last = phone.got.borrow().iter().rev().find_map(|m| match m {
+            ServerMsg::ChatReset { items, .. } => Some(serde_json::to_string(items).unwrap()), _ => None,
+        }).unwrap();
+        assert!(!last.contains("Unfinished San Diego draft"));
+        assert!(last.contains("Spend the morning in Balboa Park."));
+        let reconnected = Rc::new(Phone::default());
+        w.subscribe(reconnected.clone());
+        let wire = serde_json::to_string(&*reconnected.got.borrow()).unwrap();
+        assert!(!wire.contains("Unfinished San Diego draft"));
+        assert!(wire.contains("Spend the morning in Balboa Park."));
+        watchers().stop("agy-retry:%9");
+    });
+}
+
+#[test]
 fn codex_native_goal_overrides_history_and_rejects_old_reader_updates() {
     run(|| async {
         let fake = Fake::install(|_, _, _| ok("0 1"));

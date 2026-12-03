@@ -222,6 +222,13 @@ impl AntigravityDoc {
                 continue;
             }
             if kind == Some("PLANNER_RESPONSE") {
+                // A failed stream retains its partial text in the log, while the
+                // CLI discards it and retries as a new step. It is not a reply,
+                // an executed tool call, or proof that a goal was completed.
+                if s.at("status").str() == Some("ERROR") {
+                    out.push(base.notice(NoticeLevel::Warn, "response_interrupted", "An incomplete Antigravity response was discarded"));
+                    continue;
+                }
                 if turn_started.is_none() && timestamp.is_finite() {
                     turn_started = Some(timestamp);
                 }

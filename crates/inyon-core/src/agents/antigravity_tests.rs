@@ -13,6 +13,37 @@ fn args(v: Value) -> Map<String, Value> {
     v.as_object().unwrap().clone()
 }
 
+#[test]
+fn a_failed_planner_stream_is_not_a_reply_or_goal_completion_and_retry_stays_intact() {
+    let mut doc = AntigravityDoc::new();
+    doc.apply(&json!({"step_index":0,"type":"USER_INPUT","created_at":"2026-12-03T06:38:00Z","content":"/goal Suggest a San Diego walk"}));
+    doc.apply(&json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"ERROR","created_at":"2026-12-03T06:39:07Z",
+        "error":"stream reading error: unexpected EOF","content":"Discarded waterfront draft <!-- GOAL_COMPLETE -->","thinking":"Discarded reasoning",
+        "tool_calls":[{"name":"run_command","args":{"CommandLine":"\"echo not-executed\""}}]}));
+    let mut meta = new_meta();
+    let before = doc.items(&mut meta);
+    assert_eq!(kinds(&before), ["goal", "notice"]);
+    assert_eq!(meta.goal.as_ref().map(|g| g.met), Some(false));
+    assert_eq!(meta.stats.turns, 0);
+    // API retry diagnostics are not assistant text or tool results.
+    doc.apply(&json!({"step_index":2,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","error":"API error (attempt 1): unexpected EOF"}));
+    doc.apply(&json!({"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-03T06:40:05Z",
+        "inyon_completed_at":"2026-12-03T06:40:15Z","content":"Visit Balboa Park.\n\n| Stop | Time |\n|---|---|\n| Gardens | 20 min |\n\n$$t=d/v$$\n<!-- GOAL_COMPLETE -->"}));
+    let items = doc.items(&mut meta);
+    assert_eq!(meta.stats.turns, 1);
+    assert_eq!(meta.goal.as_ref().map(|g| g.met), Some(true));
+    let wire = serde_json::to_string(&items).unwrap();
+    assert!(!wire.contains("Discarded waterfront draft"));
+    assert!(!wire.contains("Discarded reasoning"));
+    assert!(!wire.contains("not-executed"));
+    assert!(wire.contains("| Gardens | 20 min |"));
+    assert!(wire.contains("$$t=d/v$$"));
+    assert_eq!(kinds(&items).iter().filter(|k| *k == "assistant").count(), 1);
+    assert!(items.iter().any(|item| matches!(item, ChatItem::TurnEnd { .. })));
+    // Repeated snapshots are stable and do not resurrect the failed draft.
+    assert_eq!(doc.items(&mut meta), items);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_probe_switches_from_the_legacy_log_to_complete_records_when_they_appear() {
