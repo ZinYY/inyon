@@ -51,9 +51,12 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         // Missing/replaced processes and newly created panes still use discovery.
         let known_claude = registry().find_pane(host, pane).and_then(|p| p.pane.agent)
             .filter(|a| a.kind == AgentKind::Claude && !options.stopped);
-        let confirmed = if let Some(a) = known_claude {
-            registry().refresh_claude_identity(host, pane, a.pid).await.unwrap_or(false)
-        } else { false };
+        let (confirmed, parallel_native) = if let Some(a) = known_claude {
+            let r = registry();
+            let w = watchers().get(host, pane);
+            let (confirmed, screen) = futures_util::future::join(r.refresh_claude_identity(host, pane, a.pid), w.poll_native_screen()).await;
+            (confirmed.unwrap_or(false), screen)
+        } else { (false, None) };
         if !confirmed { registry().refresh_one(host, 6000).await; }
         if options.read_only && registry().get(host).is_some_and(|r| r.borrow().state.status != inyon_protocol::HostStatus::Online) {
             return Err(http(503, "The machine is still reconnecting."));
@@ -86,7 +89,7 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         w.sync();
         // This also saves Claude's selected rewind branch and restored input before
         // any replacement reader is created. Never replace it mid-picker.
-        let native = w.poll_native_screen().await;
+        let native = match parallel_native { Some(s) if confirmed => Some(s), _ => w.poll_native_screen().await };
         let screen = if stopped { w.screen() } else if let Some(screen) = native { screen }
             else { current_screen(host, pane).await? };
         if matches && (stopped || screen_ready(&screen, &options)) {

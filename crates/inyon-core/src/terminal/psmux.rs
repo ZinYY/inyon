@@ -266,7 +266,7 @@ async fn control_parts(host: &Host, pane: &str, parts: Vec<Option<String>>, pace
     let mut result = Ok(());
     for part in parts {
         if let Some(e) = failure.borrow().clone() { result = Err(e); break; }
-        let mut command = match part {
+        let command = match part {
             Some(text) => decoder.borrow_mut().input(&text),
             None => {
                 decoder.borrow_mut().replies.push_back(Reply::Input);
@@ -275,12 +275,18 @@ async fn control_parts(host: &Host, pane: &str, parts: Vec<Option<String>>, pace
         };
         if capture {
             decoder.borrow_mut().replies.push_back(Reply::Read);
-            command.push_str(&format!("capture-pane -p -e -t {raw}\n"));
         }
         if command.is_empty() { continue; }
         let done = Deferred::<Result<(), String>>::new();
         *active.borrow_mut() = Some(done.clone());
         pipe.write(&command);
+        if capture {
+            // Pipeline the read without waiting for the write's WAN round trip.
+            // The TUI needs a redraw after PSmux enqueues the bytes. Queue Read
+            // above so an early input acknowledgement cannot complete this call.
+            sleep(150).await;
+            pipe.write(&format!("capture-pane -p -e -t {raw}\n"));
+        }
         for _ in 0..100 {
             if done.is_settled() { break; }
             if pipe.exited.is_settled() {
@@ -319,6 +325,45 @@ mod tests {
         assert_eq!(d.observations, vec![vec!["\x1b[32m> [Pasted text #1 +2 lines]".to_owned()]]);
         d.replies.push_back(Reply::Read);
         assert!(d.feed(b"%begin 2 3 1\ncommand timed out\n%error 2 3 1\n").is_err(), "a failed capture cannot certify input");
+    }
+
+    #[test]
+    fn preview_waits_for_the_pipelined_capture_and_never_submits_or_resizes() {
+        use crate::hosts::host::{set_host_backends, HostBackend, ExecOptions, ExecResult, OnData, OnLine, StreamHandle};
+        use futures_util::future::LocalBoxFuture;
+        use inyon_protocol::HostConfig;
+        struct Control(Rc<Cell<usize>>, Rc<Cell<bool>>);
+        impl HostBackend for Control {
+            fn exec(&self, _: &HostConfig, _: &str, _: ExecOptions) -> LocalBoxFuture<'static, HubResult<ExecResult>> { panic!("no shell") }
+            fn stream(&self, _: &HostConfig, _: &str, _: OnLine, _: bool) -> StreamHandle { panic!("no CLI") }
+            fn pty(&self, _: &HostConfig, _: &str, _: u16, _: u16, on_data: OnData) -> HubResult<PtyHandle> {
+                let data = Rc::new(RefCell::new(on_data));
+                let count = self.0.clone(); let killed = self.1.clone();
+                Ok(PtyHandle::new(move |cmd| {
+                    count.set(count.get() + 1);
+                    if count.get() == 1 {
+                        assert!(cmd.starts_with("send-keys -t %1 -H "));
+                        assert!(!cmd.contains("capture-pane") && !cmd.contains("Enter"));
+                        (data.borrow_mut())(b"%begin 1 1 1\ncommand timed out\n%error 1 1 1\n".to_vec());
+                    } else {
+                        assert_eq!(cmd, "capture-pane -p -e -t %1\n");
+                        (data.borrow_mut())(b"%begin 1 2 1\n> San Diego\n%end 1 2 1\n".to_vec());
+                    }
+                }, |_, _| panic!("no resize"), move || killed.set(true), Deferred::new()))
+            }
+        }
+        crate::test_support::rt::run(|| async {
+            let count = Rc::new(Cell::new(0)); let killed = Rc::new(Cell::new(false));
+            let backend = Rc::new(Control(count.clone(), killed.clone()));
+            set_host_backends(move |_| backend.clone());
+            crate::test_support::machine("preview", "local", serde_json::json!([{ "id":"%14.1" }])).borrow_mut().hold_polls();
+            let host = crate::hosts::registry::registry().host("preview").unwrap();
+            let at = crate::clock::now_ms();
+            assert_eq!(claude_preview(&host, "%14.1", "San Diego").await.unwrap(), ["> San Diego"]);
+            assert!(crate::clock::now_ms() - at >= 150);
+            assert_eq!(count.get(), 2);
+            assert!(killed.get());
+        });
     }
 
     #[test]

@@ -338,11 +338,29 @@ fn noting() -> Calls {
     steps::EXIT.with(|s| *s.borrow_mut() = Some(note("exit", false)));
     steps::READY.with(|s| *s.borrow_mut() = Some(note("ready", false)));
     steps::START.with(|s| *s.borrow_mut() = Some(note("start", true)));
+    steps::RESUME.with(|s| *s.borrow_mut() = Some(note("resume", true)));
     calls
 }
 
 fn running_claude() {
     pane(Some(json!({ "kind": "claude", "sessionId": id(1) })));
+}
+
+#[test]
+fn idle_windows_claude_resumes_in_place_without_shell_or_process_restart() {
+    run(|| async {
+        let calls = noting();
+        running_claude();
+        let rt = registry().get("convos").unwrap();
+        rt.borrow_mut().state.os = Some("Windows".into());
+        rt.borrow_mut().state.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().state = inyon_protocol::AgentState::Idle;
+        switch_conversation("convos", "%7", Some(&json!("claude")), Some(&json!(id(2)))).await.unwrap();
+        assert_eq!(*calls.borrow(), [format!("resume %7 claude {}", id(2))]);
+        calls.borrow_mut().clear();
+        rt.borrow_mut().state.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().state = inyon_protocol::AgentState::Working;
+        switch_conversation("convos", "%7", Some(&json!("claude")), Some(&json!(id(3)))).await.unwrap();
+        assert_eq!(*calls.borrow(), ["exit %7".to_owned(), "ready %7".into(), format!("start %7 claude {}", id(3))]);
+    });
 }
 
 #[test]

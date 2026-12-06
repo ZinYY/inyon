@@ -597,6 +597,7 @@ mod steps {
         pub(crate) static EXIT: RefCell<Option<Step>> = const { RefCell::new(None) };
         pub(crate) static READY: RefCell<Option<Step>> = const { RefCell::new(None) };
         pub(crate) static START: RefCell<Option<Step>> = const { RefCell::new(None) };
+        pub(crate) static RESUME: RefCell<Option<Step>> = const { RefCell::new(None) };
     }
 
     #[cfg(test)]
@@ -632,6 +633,13 @@ mod steps {
             None => crate::claude::actions::type_start(host_id, pane_id, kind, Some(id)).await,
         }
     }
+
+    pub async fn resume(host_id: &str, pane_id: &str, kind: AgentKind, id: &str) -> HubResult<()> {
+        #[cfg(test)]
+        if let Some(f) = swapped(&RESUME) { return f(host_id, pane_id, kind, id).await; }
+        let _ = kind;
+        crate::claude::actions::send_message(host_id, pane_id, &format!("/resume {id}"), false, None, true, false).await
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -664,6 +672,16 @@ pub async fn switch_conversation(host_id: &str, pane_id: &str, asked: Option<&Va
         return Err(http(409, "Already switching conversations in this session"));
     }
     let result = async {
+        // Claude's native command switches an idle Windows session without
+        // exiting the CLI, probing its environment, waiting for PowerShell and
+        // starting/authenticating another process. Keep all existing launch
+        // settings. The caller's correlated refresh still verifies the exact ID.
+        let windows = registry().get(host_id).is_some_and(|r| r.borrow().state.os.as_deref() == Some("Windows"));
+        if windows && running.as_ref().is_some_and(|a| a.kind == AgentKind::Claude
+            && a.state == inyon_protocol::AgentState::Idle && a.waiting_for.is_none()
+            && !inyon_protocol::is_busy(a.state, a.background.as_deref())) {
+            return steps::resume(host_id, pane_id, kind, &id).await;
+        }
         // Read the actual argv while the process still exists. In particular, --settings can
         // select a third-party API; losing it silently starts an unsigned-in default Claude.
         let command = if running.is_some() && matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity) {

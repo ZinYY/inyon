@@ -261,7 +261,8 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
             // The native PID record is validated against the live process start.
             // Independent reads share one network round trip. A changed identity
             // still needs two stable empty frames before the keyboard is released.
-            let (_, screen) = futures_util::join!(registry().refresh_claude_identity(host, pane, pid), current_screen(host, pane));
+            let r = registry();
+            let (_, screen) = futures_util::future::join(r.refresh_claude_identity(host, pane, pid), current_screen(host, pane)).await;
             Some(screen?)
         } else { None };
         let Some(agent) = registry().find_pane(host, pane).and_then(|f| f.pane.agent) else {
