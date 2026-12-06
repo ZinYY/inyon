@@ -964,7 +964,7 @@ impl Registry {
             && reached_through_inyon(&config) && node_link::is_up(&config.id)
             && rt.borrow().state.status == HostStatus::Online && !node_link::replied_recently(&config.id)
         {
-            let _ = host.exec("true", ExecOptions::timeout(2000)).await;
+            let _ = host.exec("true", super::host::ExecOptions::timeout(2000)).await;
         }
         match result {
             Ok(()) => {}
