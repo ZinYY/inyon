@@ -219,6 +219,8 @@ pub struct HostRuntime {
     polling: bool,
     poll_again: bool,
     completed_polls: u64,
+    /// A targeted native identity read supersedes inventory that began before it.
+    identity_revision: u64,
     events: Option<StreamHandle>,
     cwd_map: HashMap<i64, Mapped>,
     status_cache: HashMap<i64, CachedStatus>,
@@ -256,6 +258,13 @@ pub struct HostRuntime {
 
 pub type Rt = Rc<RefCell<HostRuntime>>;
 
+fn discard_obsolete_inventory(rt: &Rt, revision: u64) -> bool {
+    let mut r = rt.borrow_mut();
+    if r.identity_revision == revision { return false }
+    r.poll_again = true;
+    true
+}
+
 impl HostRuntime {
     /// A test's machine that no poll reads again (the TS tests stub `registry.refresh`).
     #[cfg(any(test, feature = "testing"))]
@@ -279,6 +288,7 @@ impl HostRuntime {
             polling: false,
             poll_again: false,
             completed_polls: 0,
+            identity_revision: 0,
             events: None,
             cwd_map: HashMap::new(),
             status_cache: HashMap::new(),
@@ -675,6 +685,46 @@ impl Registry {
         found
     }
 
+    /// Confirm a Claude conversation switch without scanning unrelated sessions.
+    /// This reads Claude's PID record and the kernel start token, never a folder's
+    /// newest transcript. An older in-flight inventory cannot overwrite the result.
+    pub async fn refresh_claude_identity(&self, host_id: &str, pane_id: &str, pid: u32) -> HubResult<()> {
+        let Some(rt) = self.get(host_id) else { return Ok(()) };
+        let input = {
+            let r = rt.borrow();
+            r.probe.as_ref().and_then(|pr| {
+                let pr = pr.borrow();
+                pr.agent_procs.get(pane_id).filter(|p| p.kind == AgentKind::Claude && p.pid as u32 == pid)
+                    .filter(|_| !pr.claude_parked.contains_key(&(pid as i64)))
+                    .map(|p| (r.host.clone(), pr.home.clone(), p.clone()))
+            })
+        };
+        let Some((host, home, proc)) = input else { return Ok(()) };
+        let (path, _) = find_transcript(&host, &home, &TranscriptProc {
+            pid, cwd: proc.cwd.as_deref(), started_at: proc.started_at, resume: None,
+        }).await?;
+        let Some(path) = path else { return Ok(()) };
+        let Some(id) = path.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).map(str::to_owned) else { return Ok(()) };
+        let prev = rt.borrow().state.clone();
+        {
+            let mut r = rt.borrow_mut();
+            let Some(a) = panes_mut(&mut r.state.sessions).find(|p| p.id == pane_id).and_then(|p| p.agent.as_mut()) else { return Ok(()) };
+            if a.kind != AgentKind::Claude || a.pid != pid || a.session_id.as_deref() == Some(&id) { return Ok(()) }
+            a.session_id = Some(id);
+            a.transcript_path = Some(path);
+            a.mapped_by = Some(MappedBy::Process);
+            a.status = None;
+            a.status_stopped = None;
+            a.waiting_for = None;
+            a.options = None;
+            a.activity = None;
+            a.background = None;
+            r.identity_revision += 1;
+        }
+        self.diff_notify(&rt, &prev);
+        Ok(())
+    }
+
     /// Fails, with the machine in the list but not polled, when the list can't be saved (as the TS
     /// throws from `saveHosts`).
     pub fn add(&self, config: HostConfig, persist: bool) -> HubResult<()> {
@@ -1020,10 +1070,13 @@ impl Registry {
 
     /// One poll's work; the error is the message the machine shows.
     async fn poll_once(&self, rt: &Rt, host: &Host) -> Result<(), String> {
+        let revision = rt.borrow().identity_revision;
         let pr = probe(host).await.map_err(|e| format!("Machine inventory: {e}"))?;
+        if discard_obsolete_inventory(rt, revision) { return Ok(()) }
         let pr = Rc::new(RefCell::new(pr));
         rt.borrow_mut().probe = Some(pr.clone());
         self.annotate_agents(rt, &pr).await.map_err(|e| format!("Session details: {}", e.message))?;
+        if discard_obsolete_inventory(rt, revision) { return Ok(()) }
         rest_windows(rt, host, &pr.borrow());
         let config = host.config();
         let prev = rt.borrow().state.clone();

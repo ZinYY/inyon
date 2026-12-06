@@ -247,6 +247,11 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
     // this pane. Never accept the old identity merely because its input is empty.
     registry().refresh(host, 0);
     while now_ms() < deadline {
+        if kind == AgentKind::Claude && identity.is_none() {
+            // An unrelated pane must not hold up confirmation of this /clear.
+            // The native PID record is validated against the live process start.
+            let _ = registry().refresh_claude_identity(host, pane, pid).await;
+        }
         let Some(agent) = registry().find_pane(host, pane).and_then(|f| f.pane.agent) else {
             stable = 0;
             sleep(500).await;
@@ -333,15 +338,16 @@ pub fn claude_details_panel(lines: &[String]) -> bool {
 }
 
 /// Closes that panel with Esc, which only dismisses it, so the message goes to the input box.
-async fn close_claude_details(host: &Host, pane_id: &str) -> HubResult<()> {
+async fn close_claude_details(host: &Host, pane_id: &str) -> HubResult<Vec<String>> {
     for _ in 0..3 {
-        if !claude_details_panel(&screen_lines(host, pane_id).await?) {
-            break;
+        let lines = screen_lines(host, pane_id).await?;
+        if !claude_details_panel(&lines) {
+            return Ok(lines);
         }
         send_keys(host, pane_id, &["Escape"]).await?;
         sleep(300).await;
     }
-    Ok(())
+    screen_lines(host, pane_id).await
 }
 
 /// Claude's preview of a paste, and nothing else: text left in front of it would be sent too.
@@ -486,10 +492,11 @@ async fn send_message_to_pane_id(host_id: &str, pane_id: &str, text: &str, from_
     if kind == AgentKind::Claude && re!(r"^/(model|effort)(\s|$)").is_match(text.jtrim()) {
         keep_claude_defaults(&host, KeepOptions::default()).await;
     }
-    if kind == AgentKind::Claude {
-        close_claude_details(&host, pane_id).await?;
-    }
-    let screen = current_screen(host_id, pane_id).await?;
+    let screen = if kind == AgentKind::Claude {
+        let lines = close_claude_details(&host, pane_id).await?;
+        let width = registry().find_pane(host_id, pane_id).and_then(|p| width_of(&p.pane));
+        crate::hosts::registry::parse_host_screen(host_id, &lines, width, kind)
+    } else { current_screen(host_id, pane_id).await? };
     if screen.prompt.is_some() {
         return Err(http(409, "The agent is waiting for an answer to a question first"));
     }

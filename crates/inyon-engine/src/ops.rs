@@ -1091,6 +1091,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn modern_psmux_clients_use_two_commands_and_exclude_control_clients() {
+        let p = Psmux::new();
+        std::fs::write(p.0.join("tmux"), format!(r#"#!/bin/sh
+echo "$1" >> '{}'
+case "$1" in
+  list-sessions) printf '$14 San Diego\n$16 Ocean\n' ;;
+  list-clients) printf '/dev/pts/1: San Diego [120x36 xterm] (attached,control-mode,UTF-8)\n/dev/pts/2: Ocean [80x24 xterm] (attached,UTF-8)\n' ;;
+esac
+"#, p.0.join("argv").display())).unwrap();
+        let (out, calls) = p.run("tmux list-clients -F '#{session_id} #{client_control_mode}'", &[]);
+        assert_eq!(out, "$14 1\n$16 0\n");
+        assert_eq!(calls, "list-sessions\nlist-clients\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn ps_reads_the_snapshot_the_node_wrote_pgrep_finds_nothing() {
         let p = Psmux::new();
         let snap = p.0.join("ps.txt");

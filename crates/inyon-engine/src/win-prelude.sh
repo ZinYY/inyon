@@ -6,10 +6,28 @@
 # lack (list-clients -F, ps with command lines).
 tmux() {
   if [ "$1" = list-clients ]; then
-    # psmux ignores -F here; the hub only asks for "<session id> <control mode>"
+    # Newer PSmux lists every session in one call but still ignores -F.
+    # Keep names intact (including spaces), and fall back for older output.
+    _clients=$({
+      command tmux list-sessions -F '#{session_id} #{session_name}' 2>/dev/null
+      echo '@@CLIENTS'
+      command tmux list-clients 2>/dev/null
+    } | awk '
+      $0 == "@@CLIENTS" { clients=1; next }
+      !clients { if ($0 !~ /^\$[0-9]+ /) { bad=1; next }; id=$1; sub(/^[^ ]+ /, ""); ids[$0]=id; next }
+      /^[[:space:]]*$/ { next }
+      { raw=$0; sub(/^[^:]*: /, ""); sub(/ \[[0-9]+x[0-9]+.*$/, "");
+        if (!($0 in ids)) { bad=1; next }
+        print ids[$0], (raw ~ /control-mode|\(control mode\)/ ? 1 : 0) }
+      END { if (bad) exit 1 }
+    ')
+    if [ "$?" -eq 0 ]; then
+      [ -z "$_clients" ] || printf '%s\n' "$_clients"
+      return 0
+    fi
     for _s in $(command tmux list-sessions -F '#{session_id}' 2>/dev/null); do
       command tmux list-clients -t "$_s" 2>/dev/null | while IFS= read -r _l; do
-        case $_l in *'(control mode)'*) echo "$_s 1" ;; ?*) echo "$_s 0" ;; esac
+        case $_l in *'(control mode)'*|*control-mode*) echo "$_s 1" ;; ?*) echo "$_s 0" ;; esac
       done
     done
     return 0

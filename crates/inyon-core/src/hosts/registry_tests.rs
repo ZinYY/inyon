@@ -18,6 +18,39 @@ fn from<T: serde::de::DeserializeOwned>(v: Value) -> T {
 }
 
 #[test]
+fn targeted_claude_identity_supersedes_older_inventory_but_not_a_replaced_process() {
+    run(|| async {
+        let me = registry();
+        let rt = runtime("clear-native", one_pane("clear-native", "idle", None));
+        let mut pr = ProbeResult::at_home("/home/u");
+        pr.agent_procs.insert("%1".into(), crate::tmux::tmux::AgentProc {
+            kind: AgentKind::Claude, pid: 7.0, started_at: 100.0, cwd: Some("/work".into()),
+            resume: None, args: String::new(), pane_pid: 7.0, custom: None,
+        });
+        rt.borrow_mut().probe = Some(Rc::new(RefCell::new(pr)));
+        me.insert_runtime("clear-native", rt.clone());
+        let id = "11111111-1111-4111-8111-111111111111";
+        Fake::install(move |_, cmd, _| {
+            assert!(cmd.contains(".claude/sessions/7.json"), "only the owning process record is read");
+            ok(&format!("{}\n@@PROCSTART kernel-start", json!({
+                "pid":7,"startedAt":100000,"procStart":"kernel-start","sessionId":id,"cwd":"/work"
+            })))
+        });
+        me.refresh_claude_identity("clear-native", "%1", 7).await.unwrap();
+        assert_eq!(me.pane_agent("clear-native", "%1").unwrap().session_id.as_deref(), Some(id));
+        assert!(discard_obsolete_inventory(&rt, 0), "a poll begun before /clear must not restore the old conversation");
+        assert!(rt.borrow().poll_again);
+        assert!(!discard_obsolete_inventory(&rt, 1), "fresh inventory may publish normally");
+        me.update_pane("clear-native", "%1", |p| {
+            let a = p.agent.as_mut().unwrap(); a.pid = 8; a.session_id = Some("replacement".into());
+        });
+        me.refresh_claude_identity("clear-native", "%1", 7).await.unwrap();
+        assert_eq!(me.pane_agent("clear-native", "%1").unwrap().session_id.as_deref(), Some("replacement"));
+        assert_eq!(rt.borrow().identity_revision, 1);
+    });
+}
+
+#[test]
 fn a_probe_timeout_does_not_hide_a_node_that_is_still_answering() {
     assert!(probe_timeout_while_live(HostStatus::Online, true, true, "Machine inventory: timed out"));
     assert!(!probe_timeout_while_live(HostStatus::Online, true, false, "timed out"), "an open but silent socket is insufficient");
