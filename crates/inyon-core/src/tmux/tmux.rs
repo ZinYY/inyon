@@ -1366,7 +1366,10 @@ mod tests {
         // five levels down, an unrelated desktop process and a parked Claude.
         let rows = "15 14 60 codex /opt/codex --resume 11111111-2222-4333-8444-555555555555\n14 13 61 node node codex.js\n13 12 62 sh sh wrapper\n12 11 63 sh sh wrapper\n11 10 64 sh sh wrapper\n10 1 65 zsh zsh\n80 1 90 claude claude --background\n90 1 99 browser browser VERY_LONG_DESKTOP_ARGUMENT\n";
         for roots in ["10", "10\n80", ""] {
-            let script = format!("tmux() {{ printf '%s\\n' '{roots}'; }}\nps() {{ cat <<'PS_ROWS'\n{rows}PS_ROWS\n}}\n{section}");
+            let panes = roots.lines().map(|pid| {
+                ["$1", "test", "0", "@1", "0", "test", "1", "0", "%1", "0", "1", pid].join("\u{1f}")
+            }).collect::<Vec<_>>().join("\n");
+            let script = format!("inyon_panes='{panes}'\nps() {{ cat <<'PS_ROWS'\n{rows}PS_ROWS\n}}\n{section}");
             let out = std::process::Command::new("sh").arg("-c").arg(script).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             let out = String::from_utf8(out.stdout).unwrap();
