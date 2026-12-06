@@ -36,15 +36,16 @@ fn targeted_claude_identity_supersedes_older_inventory_but_not_a_replaced_proces
                 "pid":7,"startedAt":100000,"procStart":"kernel-start","sessionId":id,"cwd":"/work"
             })))
         });
-        me.refresh_claude_identity("clear-native", "%1", 7).await.unwrap();
+        assert!(me.refresh_claude_identity("clear-native", "%1", 7).await.unwrap());
         assert_eq!(me.pane_agent("clear-native", "%1").unwrap().session_id.as_deref(), Some(id));
         assert!(discard_obsolete_inventory(&rt, 0), "a poll begun before /clear must not restore the old conversation");
         assert!(rt.borrow().poll_again);
         assert!(!discard_obsolete_inventory(&rt, 1), "fresh inventory may publish normally");
+        assert!(me.refresh_claude_identity("clear-native", "%1", 7).await.unwrap(), "an unchanged identity is also freshly validated");
         me.update_pane("clear-native", "%1", |p| {
             let a = p.agent.as_mut().unwrap(); a.pid = 8; a.session_id = Some("replacement".into());
         });
-        me.refresh_claude_identity("clear-native", "%1", 7).await.unwrap();
+        assert!(!me.refresh_claude_identity("clear-native", "%1", 7).await.unwrap());
         assert_eq!(me.pane_agent("clear-native", "%1").unwrap().session_id.as_deref(), Some("replacement"));
         assert_eq!(rt.borrow().identity_revision, 1);
     });
@@ -600,6 +601,23 @@ impl ModeBox {
 
 fn asking() -> String {
     screen_fixture("claude", "permission-prompt").join("\n")
+}
+
+#[test]
+fn output_during_inventory_is_deferred_instead_of_dropped() {
+    run(|| async {
+        let b = ModeBox::new();
+        b.draw(&asking());
+        b.rt.borrow_mut().polling = true;
+        b.refresh().await;
+        assert!(b.rt.borrow().dirty.contains("%9"));
+        assert!(b.rt.borrow().dirty_timer.is_some());
+        b.rt.borrow_mut().polling = false;
+        wait(700).await;
+        assert!(b.rt.borrow().dirty.is_empty());
+        assert!(b.rt.borrow().dirty_timer.is_none());
+        assert_eq!(registry().pane_agent(MODE_ID, "%9").unwrap().state, AgentState::Waiting);
+    });
 }
 
 #[test]

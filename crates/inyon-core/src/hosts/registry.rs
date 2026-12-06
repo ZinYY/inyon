@@ -688,8 +688,8 @@ impl Registry {
     /// Confirm a Claude conversation switch without scanning unrelated sessions.
     /// This reads Claude's PID record and the kernel start token, never a folder's
     /// newest transcript. An older in-flight inventory cannot overwrite the result.
-    pub async fn refresh_claude_identity(&self, host_id: &str, pane_id: &str, pid: u32) -> HubResult<()> {
-        let Some(rt) = self.get(host_id) else { return Ok(()) };
+    pub async fn refresh_claude_identity(&self, host_id: &str, pane_id: &str, pid: u32) -> HubResult<bool> {
+        let Some(rt) = self.get(host_id) else { return Ok(false) };
         let input = {
             let r = rt.borrow();
             r.probe.as_ref().and_then(|pr| {
@@ -699,17 +699,18 @@ impl Registry {
                     .map(|p| (r.host.clone(), pr.home.clone(), p.clone()))
             })
         };
-        let Some((host, home, proc)) = input else { return Ok(()) };
+        let Some((host, home, proc)) = input else { return Ok(false) };
         let (path, _) = find_transcript(&host, &home, &TranscriptProc {
             pid, cwd: proc.cwd.as_deref(), started_at: proc.started_at, resume: None,
         }).await?;
-        let Some(path) = path else { return Ok(()) };
-        let Some(id) = path.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).map(str::to_owned) else { return Ok(()) };
+        let Some(path) = path else { return Ok(false) };
+        let Some(id) = path.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).map(str::to_owned) else { return Ok(false) };
         let prev = rt.borrow().state.clone();
         {
             let mut r = rt.borrow_mut();
-            let Some(a) = panes_mut(&mut r.state.sessions).find(|p| p.id == pane_id).and_then(|p| p.agent.as_mut()) else { return Ok(()) };
-            if a.kind != AgentKind::Claude || a.pid != pid || a.session_id.as_deref() == Some(&id) { return Ok(()) }
+            let Some(a) = panes_mut(&mut r.state.sessions).find(|p| p.id == pane_id).and_then(|p| p.agent.as_mut()) else { return Ok(false) };
+            if a.kind != AgentKind::Claude || a.pid != pid { return Ok(false) }
+            if a.session_id.as_deref() == Some(&id) { return Ok(true) }
             a.session_id = Some(id);
             a.transcript_path = Some(path);
             a.mapped_by = Some(MappedBy::Process);
@@ -724,7 +725,7 @@ impl Registry {
         }
         self.diff_notify(&rt, &prev);
         self.emit(RegistryEvent::Overview);
-        Ok(())
+        Ok(true)
     }
 
     /// Fails, with the machine in the list but not polled, when the list can't be saved (as the TS
@@ -2194,10 +2195,18 @@ impl Registry {
         let (ids, host) = {
             let mut r = rt.borrow_mut();
             r.dirty_timer = None;
-            let ids: Vec<String> = r.dirty.drain(..).collect();
-            if ids.is_empty() || r.stopped || r.polling {
+            if r.stopped || r.dirty.is_empty() {
                 return;
             }
+            if r.polling {
+                // A long inventory may already have captured this pane before its
+                // final output arrived. Keep that output pending instead of losing
+                // the last idle/prompt update until another full inventory.
+                let later = rt.clone();
+                r.dirty_timer = Some(set_timeout(500, move || spawn(async move { registry().flush_dirty(&later).await })));
+                return;
+            }
+            let ids: Vec<String> = r.dirty.drain(..).collect();
             (ids, r.host.clone())
         };
         let host_id = host.id();

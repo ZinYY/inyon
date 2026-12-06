@@ -45,7 +45,16 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
     let mut previous = None;
     let mut reloaded = false;
     while now_ms() < deadline {
-        registry().refresh_one(host, 6000).await;
+        // Claude publishes its current conversation in a PID record validated
+        // against the live process start token. Confirm this pane directly on
+        // every frame; unrelated sessions need not finish a full inventory first.
+        // Missing/replaced processes and newly created panes still use discovery.
+        let known_claude = registry().find_pane(host, pane).and_then(|p| p.pane.agent)
+            .filter(|a| a.kind == AgentKind::Claude && !options.stopped);
+        let confirmed = if let Some(a) = known_claude {
+            registry().refresh_claude_identity(host, pane, a.pid).await.unwrap_or(false)
+        } else { false };
+        if !confirmed { registry().refresh_one(host, 6000).await; }
         if options.read_only && registry().get(host).is_some_and(|r| r.borrow().state.status != inyon_protocol::HostStatus::Online) {
             return Err(http(503, "The machine is still reconnecting."));
         }
