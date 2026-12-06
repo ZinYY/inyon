@@ -607,6 +607,8 @@ fn asking() -> String {
 fn output_during_inventory_is_deferred_instead_of_dropped() {
     run(|| async {
         let b = ModeBox::new();
+        b.draw(&idle("? for shortcuts"));
+        b.poll().await; // discover the agent before exercising its output-only path
         b.draw(&asking());
         b.rt.borrow_mut().polling = true;
         b.refresh().await;
