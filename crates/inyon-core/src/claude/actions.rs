@@ -187,6 +187,7 @@ pub async fn send_message(host_id: &str, pane_id: &str, text: &str, from_compose
 }
 
 async fn send_and_follow(host_id: &str, pane_id: &str, text: &str, from_composer: bool, id: String, setting: bool, steer: bool) -> HubResult<()> {
+    let started = now_ms();
     // refused before it's followed: an empty send that was would be matched to whatever the agent
     // writes next and show as delivered
     check_send(host_id, pane_id, text)?;
@@ -200,12 +201,17 @@ async fn send_and_follow(host_id: &str, pane_id: &str, text: &str, from_composer
         let (h, p, t) = (host_id.to_owned(), pane_id.to_owned(), text.to_owned());
         let send_id = id.clone();
         in_lane(host_id, pane_id, move || async move {
+            let typing = now_ms();
             let before = registry().find_pane(&h, &p).and_then(|f| f.pane.agent);
             let clearing = before.as_ref().is_some_and(|a| clears_conversation(a.kind, &t));
             send_message_to_pane_id(&h, &p, &t, from_composer, steer || clearing, &send_id).await?;
+            let accepted = now_ms();
             if clearing {
                 let before = before.unwrap();
                 wait_for_clear(&h, &p, before.kind, before.pid, before.session_id.as_deref()).await?;
+            }
+            if now_ms().saturating_sub(started) >= 2000 {
+                crate::platform::console::log(&format!("[send-timing] {h} {p} lane={} typing={} clear={}", typing.saturating_sub(started), accepted.saturating_sub(typing), now_ms().saturating_sub(accepted)));
             }
             Ok(())
         }).await?;
@@ -219,6 +225,9 @@ async fn send_and_follow(host_id: &str, pane_id: &str, text: &str, from_composer
         keep_failure(host_id, pane_id, &e.message, text).await;
     }
     w.idle_later();
+    if now_ms().saturating_sub(started) >= 2000 {
+        crate::platform::console::log(&format!("[send-timing] {host_id} {pane_id} total={} ok={}", now_ms().saturating_sub(started), r.is_ok()));
+    }
     r
 }
 
@@ -247,11 +256,14 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
     // this pane. Never accept the old identity merely because its input is empty.
     registry().refresh(host, 0);
     while now_ms() < deadline {
-        if kind == AgentKind::Claude && identity.is_none() {
+        let screen = if kind == AgentKind::Claude && identity.is_none() {
             // An unrelated pane must not hold up confirmation of this /clear.
             // The native PID record is validated against the live process start.
-            let _ = registry().refresh_claude_identity(host, pane, pid).await;
-        }
+            // Independent reads share one network round trip. A changed identity
+            // still needs two stable empty frames before the keyboard is released.
+            let (_, screen) = futures_util::join!(registry().refresh_claude_identity(host, pane, pid), current_screen(host, pane));
+            Some(screen?)
+        } else { None };
         let Some(agent) = registry().find_pane(host, pane).and_then(|f| f.pane.agent) else {
             stable = 0;
             sleep(500).await;
@@ -268,7 +280,7 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
             sleep(250).await;
             continue;
         }
-        let screen = current_screen(host, pane).await?;
+        let screen = match screen { Some(s) => s, None => current_screen(host, pane).await? };
         if clear_ready(before, agent.session_id.as_deref(), blank_codex, &screen) {
             stable = if identity.as_ref() == Some(&agent.session_id) { stable + 1 } else { 1 };
             identity = Some(agent.session_id.clone());
@@ -656,10 +668,17 @@ impl Typing<'_> {
                     // Even an apparently empty frame needs an ordered clear before another paste.
                     empty_input(host_id, pane_id, observed.draft.clone().unwrap_or_default()).await?;
                 }
-                type_into(host, pane_id, text, false).await?;
+                let preview = if self.kind == AgentKind::Claude && on_psmux(host_id) && crate::terminal::psmux::available(host) {
+                    let lines = crate::terminal::psmux::claude_preview(host, pane_id, text).await?;
+                    let width = registry().find_pane(host_id, pane_id).and_then(|f| width_of(&f.pane));
+                    Some(crate::hosts::registry::parse_host_screen(host_id, &lines, width, self.kind))
+                } else { type_into(host, pane_id, text, false).await?; None };
                 typed = true;
+                let mut needs_read = preview.is_none();
+                if let Some(preview) = preview { readable = preview.input_visible == Some(true); observed = preview; }
                 let deadline = now_ms() + input_wait_ms(host_id, text);
-                while now_ms() < deadline {
+                while (needs_read || !self.arrived(&observed, typed)) && now_ms() < deadline {
+                    needs_read = false;
                     sleep(if on_psmux(host_id) { 350 } else { 120 }).await;
                     let now = current_screen(host_id, pane_id).await?;
                     readable = now.input_visible == Some(true);

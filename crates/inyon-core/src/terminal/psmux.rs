@@ -10,7 +10,7 @@ use crate::platform::rt::{spawn, sleep, Deferred};
 use super::mirror::{draw_screen, parse_screen};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Reply { Ignore, Geometry, Capture, Observe, Input }
+enum Reply { Ignore, Geometry, Capture, Observe, Read, Input }
 
 struct Decoder {
     pane: String,
@@ -124,7 +124,7 @@ impl Decoder {
                             output.push(restore_snapshot(&self.geometry, &body)?);
                             self.ready = true;
                         }
-                        Reply::Observe => self.observations.push(body),
+                        Reply::Observe | Reply::Read => self.observations.push(body),
                         _ => {}
                     }
                 } else { body.push(line.to_owned()); }
@@ -207,6 +207,17 @@ pub(crate) async fn send_input(host: &Host, pane: &str, text: &str) -> HubResult
     send_parts(host, pane, vec![Some(text.to_owned())], false).await
 }
 
+/// Type and read back on one ordered channel. No CLI processes, temporary paste
+/// files, resize or Enter. The caller still verifies the native input before
+/// submitting; an early frame simply needs another capture, never another paste.
+pub(crate) async fn claude_preview(host: &Host, pane: &str, text: &str) -> HubResult<Vec<String>> {
+    let text = crate::tmux::tmux::paste_text(text);
+    let text = if text.encode_utf16().count() > 800 || text.contains(['\n', '\t']) {
+        format!("\x1b[200~{text}\x1b[201~")
+    } else { text };
+    control_parts(host, pane, vec![Some(text)], false, true).await
+}
+
 /// Windows Codex can treat a fast run of console newline events as a paste burst,
 /// losing separators even inside an explicit paste envelope. Send each newline as
 /// Ctrl+J, after the preceding text is acknowledged, with time for the TUI to consume it.
@@ -231,6 +242,10 @@ pub(crate) async fn send_paste(host: &Host, pane: &str, text: &str) -> HubResult
 }
 
 async fn send_parts(host: &Host, pane: &str, parts: Vec<Option<String>>, paced: bool) -> HubResult<()> {
+    control_parts(host, pane, parts, paced, false).await.map(|_| ())
+}
+
+async fn control_parts(host: &Host, pane: &str, parts: Vec<Option<String>>, paced: bool, capture: bool) -> HubResult<Vec<String>> {
     let raw = raw_pane(pane).ok_or_else(|| http(400, "Invalid PSmux pane"))?;
     let found = crate::hosts::registry::registry().find_pane(&host.config().id, pane)
         .ok_or_else(|| http(404, "Pane not found"))?;
@@ -251,13 +266,17 @@ async fn send_parts(host: &Host, pane: &str, parts: Vec<Option<String>>, paced: 
     let mut result = Ok(());
     for part in parts {
         if let Some(e) = failure.borrow().clone() { result = Err(e); break; }
-        let command = match part {
+        let mut command = match part {
             Some(text) => decoder.borrow_mut().input(&text),
             None => {
                 decoder.borrow_mut().replies.push_back(Reply::Input);
                 format!("send-keys -t {raw} C-j\n")
             }
         };
+        if capture {
+            decoder.borrow_mut().replies.push_back(Reply::Read);
+            command.push_str(&format!("capture-pane -p -e -t {raw}\n"));
+        }
         if command.is_empty() { continue; }
         let done = Deferred::<Result<(), String>>::new();
         *active.borrow_mut() = Some(done.clone());
@@ -276,12 +295,31 @@ async fn send_parts(host: &Host, pane: &str, parts: Vec<Option<String>>, paced: 
         if paced { sleep(60).await; }
     }
     pipe.kill();
-    result.map_err(|e| http(409, e))
+    result.map_err(|e| http(409, e))?;
+    let frame = decoder.borrow_mut().observations.pop();
+    if capture { frame.ok_or_else(|| http(409, "Windows input preview is unavailable; check the terminal before retrying")) }
+    else { Ok(vec![]) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_preview_is_ordered_and_capture_errors_are_not_input_acknowledgements() {
+        let mut d = Decoder::new("%2".into());
+        let text = "\x1b[200~San Diego\ncustomer's café 😀\x1b[201~";
+        let command = d.input(text);
+        assert!(!command.contains("Enter"));
+        let bytes: Vec<_> = command.trim().strip_prefix("send-keys -t %2 -H ").unwrap().split(' ').map(|v| u8::from_str_radix(v, 16).unwrap()).collect();
+        assert_eq!(bytes, text.as_bytes());
+        d.replies.push_back(Reply::Read);
+        d.feed(b"%begin 1 1 1\ncommand timed out\n%error 1 1 1\n%output %2 unrelated live output\n%begin 1 2 1\n\x1b[32m> [Pasted text #1 +2 lines]\n%end 1 2 1\n").unwrap();
+        assert!(d.replies.is_empty());
+        assert_eq!(d.observations, vec![vec!["\x1b[32m> [Pasted text #1 +2 lines]".to_owned()]]);
+        d.replies.push_back(Reply::Read);
+        assert!(d.feed(b"%begin 2 3 1\ncommand timed out\n%error 2 3 1\n").is_err(), "a failed capture cannot certify input");
+    }
 
     #[test]
     fn chat_byte_writes_keep_the_paste_exact_and_close_on_ack_error_or_timeout() {

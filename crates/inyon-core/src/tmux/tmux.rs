@@ -1094,7 +1094,7 @@ pub async fn send_keys(host: &Host, pane: &str, keys: &[&str]) -> HubResult<()> 
     let id = &host.config().id;
     if !keys.is_empty() && keys.iter().all(|k| matches!(*k, "Enter" | "Tab"))
         && registry.get(id).is_some_and(|r| r.borrow().state.os.as_deref() == Some("Windows"))
-        && registry.pane_agent(id, pane).is_some_and(|a| a.kind == AgentKind::Codex)
+        && registry.pane_agent(id, pane).is_some_and(|a| matches!(a.kind, AgentKind::Codex | AgentKind::Claude))
         && crate::terminal::psmux::available(host)
     {
         let text: String = keys.iter().map(|k| if *k == "Enter" { '\r' } else { '\t' }).collect();
