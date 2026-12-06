@@ -892,6 +892,29 @@ impl Registry {
         TURNS.with(|t| t.borrow_mut().end(&turn_key(host_id, pane_id), now_ms()));
     }
 
+    /// Two fresh empty input frames and a changed native identity confirmed /clear.
+    /// End the old turn only for that exact process/conversation. This is done
+    /// inside the action lane, before another queued message can be submitted.
+    pub fn clear_completed(&self, host_id: &str, pane_id: &str, kind: AgentKind, pid: u32, session: Option<&str>) {
+        let Some(rt) = self.get(host_id) else { return };
+        let prev = rt.borrow().state.clone();
+        {
+            let mut r = rt.borrow_mut();
+            let Some(a) = panes_mut(&mut r.state.sessions).find(|p| p.id == pane_id).and_then(|p| p.agent.as_mut()) else { return };
+            if a.kind != kind || a.pid != pid || a.session_id.as_deref() != session { return }
+            a.state = AgentState::Idle;
+            a.waiting_for = None;
+            a.options = None;
+            a.activity = None;
+            a.background = None;
+            r.identity_revision += 1;
+            r.state.updated_at = now_ms();
+        }
+        self.turn_ended(host_id, pane_id);
+        self.diff_notify(&rt, &prev);
+        self.emit(RegistryEvent::Overview);
+    }
+
     pub fn codex_is_empty(&self, host_id: &str, pane_id: &str) -> bool {
         self.get(host_id).is_some_and(|rt| rt.borrow().empty_codex.contains(pane_id))
     }
@@ -1067,6 +1090,11 @@ impl Registry {
             next = 100;
         }
         drop(r);
+        // An immediate follow-up inventory must not repeatedly outrun the dirty
+        // timer. Read the coalesced final output before starting another scan.
+        crate::platform::rt::clear(&mut rt.borrow_mut().dirty_timer);
+        self.flush_dirty(&rt).await;
+        if rt.borrow().stopped { return; }
         let t = Self::poll_later(&rt, next);
         rt.borrow_mut().timer = Some(t);
     }
@@ -1334,6 +1362,7 @@ impl Registry {
         live: Rc<RefCell<HashSet<i64>>>,
     ) -> HubResult<PaneInfo> {
         let host_id = host.id();
+        let revision = rt.borrow().identity_revision;
         let (proc, hook, home, agy_conversation, parked, codex_threads) = {
             let pr = pr.borrow();
             let proc = pr.agent_procs.get(&p.id).cloned().expect("an agent pane");
@@ -1690,6 +1719,10 @@ impl Registry {
         if let Some(lines) = screens.get(&p.id) {
             let mut sc = parse_host_screen(&host_id, lines, width_of(&p), proc.kind);
             self.retain_codex_questions(rt, host, &p.id, p.agent.as_ref().unwrap(), was.as_ref(), &mut sc).await;
+            // A confirmed clear/identity switch can finish while metadata is
+            // being read. An obsolete frame must not restart its old turn latch,
+            // even though the enclosing inventory will later be discarded.
+            if rt.borrow().identity_revision != revision { return Ok(p); }
             rt.borrow_mut().screens.insert(p.id.clone(), sc.clone());
             let hook = live_hook(&pr.borrow(), &p.id);
             apply_screen(&mut p, sc.clone(), host, lines, hook.as_ref(), was.as_ref(), mode);

@@ -52,6 +52,25 @@ fn targeted_claude_identity_supersedes_older_inventory_but_not_a_replaced_proces
 }
 
 #[test]
+fn confirmed_clear_ends_only_the_verified_conversations_turn() {
+    run(|| async {
+        let me = registry();
+        let rt = runtime("clear-finished", one_pane("clear-finished", "working", None));
+        me.insert_runtime("clear-finished", rt.clone());
+        let a = me.pane_agent("clear-finished", "%1").unwrap();
+        me.turn_goes_on("clear-finished", "%1");
+        me.clear_completed("clear-finished", "%1", a.kind, a.pid + 1, a.session_id.as_deref());
+        me.clear_completed("clear-finished", "%1", a.kind, a.pid, Some("other-session"));
+        assert_eq!(me.pane_agent("clear-finished", "%1").unwrap().state, AgentState::Working);
+        assert_eq!(rt.borrow().identity_revision, 0);
+        me.clear_completed("clear-finished", "%1", a.kind, a.pid, a.session_id.as_deref());
+        assert_eq!(me.pane_agent("clear-finished", "%1").unwrap().state, AgentState::Idle);
+        assert!(discard_obsolete_inventory(&rt, 0));
+        TURNS.with(|t| assert_eq!(t.borrow_mut().state(&turn_key("clear-finished", "%1"), Shown::Idle, "empty", None, now_ms()), Shown::Idle));
+    });
+}
+
+#[test]
 fn a_probe_timeout_does_not_hide_a_node_that_is_still_answering() {
     assert!(probe_timeout_while_live(HostStatus::Online, true, true, "Machine inventory: timed out"));
     assert!(!probe_timeout_while_live(HostStatus::Online, true, false, "timed out"), "an open but silent socket is insufficient");

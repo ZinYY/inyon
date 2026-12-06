@@ -273,6 +273,7 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
             stable = if identity.as_ref() == Some(&agent.session_id) { stable + 1 } else { 1 };
             identity = Some(agent.session_id.clone());
             if stable >= 2 {
+                if kind == AgentKind::Claude { registry().clear_completed(host, pane, kind, pid, agent.session_id.as_deref()); }
                 let w = watchers().get(host, pane);
                 w.sync();
                 w.kick_screen();
