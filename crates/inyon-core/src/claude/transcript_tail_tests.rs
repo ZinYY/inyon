@@ -308,7 +308,12 @@ mod with_sh {
             line(json!({ "type": "ai-title", "aiTitle": "first title" })),
             line(json!({ "type": "user", "message": { "role": "user", "content": format!("what does \"name\":\"Agent\" do? {}", "x".repeat(5000)) } })),
             line(json!({ "type": "attachment", "attachment": { "type": "prompt_snapshot", "prompt": format!("\"name\":\"Agent\" <task-notification> {}", "y".repeat(5000)) } })),
-            tool("t1", "Agent", json!({ "description": "look around", "prompt": "go" })),
+            tool("t1", "Agent", json!({ "description": "look around", "prompt": "San Diego walks" })),
+            // Synchronous subagents have no isAsync/taskId or task notification.
+            // Their native result must survive the old-history projection too.
+            result("t1", json!({ "agentId": "research-1", "status": "completed" })),
+            tool("pending", "Agent", json!({ "description": "San Diego weather", "run_in_background": true })),
+            result("pending", json!({ "agentId": "research-2", "isAsync": true })),
             // a command that outlived its timeout: its call never asked for the background
             tool("t2", "Bash", json!({ "command": "make", "description": "build" })),
             result("t2", json!({ "stdout": "", "backgroundTaskId": "b1" })),
@@ -330,7 +335,9 @@ mod with_sh {
             normalize(&crate::js::json::parse(l).unwrap(), &mut meta, false);
         }
         assert_eq!(meta.title.as_deref(), Some("last title"));
-        assert_eq!(meta.subagents.values().map(|s| s.description.as_str()).collect::<Vec<_>>(), vec!["look around"]);
+        assert_eq!(meta.subagents.values().map(|s| s.description.as_str()).collect::<Vec<_>>(), vec!["look around", "San Diego weather"]);
+        assert_eq!(meta.subagents["t1"].status, inyon_protocol::SubagentStatus::Done);
+        assert_eq!(meta.subagents["pending"].status, inyon_protocol::SubagentStatus::Running);
         assert_eq!(meta.tasks["b1"].status, inyon_protocol::TaskStatus::Stopped);
         assert_eq!(meta.tasks["b2"].summary.as_deref(), Some("build done"));
     }

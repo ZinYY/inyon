@@ -54,6 +54,9 @@ impl Branch {
         if self.repair_enabled && entry.get("type").and_then(Value::as_str) == Some("assistant")
             && parent.is_some_and(|p| !self.known.contains(p)) && !self.prefixes.contains_key(id) {
             self.repair_pending = true;
+            // Native history/snapshot receipts can already exist even when
+            // this Windows build never appends a last-prompt record.
+            return true;
         }
         let human = entry.get("type").and_then(Value::as_str) == Some("user")
             && entry.get("isMeta").and_then(Value::as_bool) != Some(true)
@@ -138,7 +141,7 @@ mod tests {
     fn missing_windows_prompt_reloads_when_its_native_leaf_receipt_arrives() {
         let mut branch: Branch = serde_json::from_value(json!({"known":["old"], "leaf":"old", "size":100, "repair_enabled":true})).unwrap();
         let response = json!({"type":"assistant", "uuid":"response", "parentUuid":"missing-input"});
-        assert!(!branch.observe(&response, 100));
+        assert!(branch.observe(&response, 100));
         assert!(!branch.observe(&json!({"type":"last-prompt"}), 90));
         assert!(branch.observe(&json!({"type":"last-prompt"}), 200));
         let repaired: Branch = serde_json::from_value(json!({"known":["response"], "leaf":"response", "size":300,

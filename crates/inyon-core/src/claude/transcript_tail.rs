@@ -68,7 +68,7 @@ pub fn range_command(path: &str, from: u64, to: u64, slim: bool) -> String {
 fn meta_lines() -> String {
     [
         r#""subtype":"(turn_duration|compact_boundary)""#,
-        r#""(startTime|aiTitle|customTitle|goal_status|task_status|bridge_status|backgroundTaskId|taskId|isAsync)""#,
+        r#""(startTime|aiTitle|customTitle|goal_status|task_status|bridge_status|backgroundTaskId|taskId|isAsync|agentId)""#,
         "<task-notification>",
         "Remote Control disconnected",
         "<local-command-stdout>Set (model|effort)",

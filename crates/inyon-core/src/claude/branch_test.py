@@ -73,6 +73,37 @@ class BranchTests(unittest.TestCase):
         self.assertFalse(index(gap + [last('answer', 'First'), last('answer', 'Different')], windows_psmux=True)['prefixes'])
         self.assertEqual(index(gap + [last('answer', 'Question')], windows_psmux=True)['prefixes']['answer']['message']['content'], 'Question')
 
+    def test_native_history_recovers_only_the_exact_snapshot_and_session(self):
+        session = 'test-session'
+        cwd = r'C:\work\SanDiego'
+        snapshot = {'type': 'file-history-snapshot', 'messageId': 'native-input',
+                    'snapshot': {'timestamp': '2026-01-01T00:00:10.123Z'}}
+        history = {'sessionId': session, 'project': cwd, 'timestamp': 1767225610100,
+                   'display': 'Explain the background, problem and method of this San Diego study.'}
+        raw = [line('old', None, timestamp='2026-01-01T00:00:00Z'),
+               json.dumps(snapshot).encode() + b'\n',
+               line('answer', 'missing-runtime-parent', type='assistant', sessionId=session, cwd=cwd,
+                    timestamp='2026-01-01T00:00:17Z')]
+        get = lambda rows=raw, receipts=None: index(rows, windows_psmux=True, history=[history] if receipts is None else receipts)
+        recovered = get()['prefixes']['answer']
+        self.assertEqual(recovered['uuid'], 'native-input')
+        self.assertEqual(recovered['message']['content'], history['display'])
+        self.assertFalse(get()['repair_pending'])
+        self.assertEqual(get(receipts=[history, history])['prefixes'], get()['prefixes'])
+        for changed in [dict(history, sessionId='other'), dict(history, project=r'C:\other'),
+                        dict(history, timestamp=1767225615000), dict(history, display='/clear'),
+                        dict(history, display='[Pasted text #1 +5 lines]')]:
+            self.assertFalse(get(receipts=[changed])['prefixes'])
+        self.assertFalse(get(receipts=[history, dict(history, display='Different input')])['prefixes'])
+        self.assertFalse(get(rows=[raw[0],raw[2]])['prefixes'], 'input history alone is not a turn link')
+        self.assertFalse(index(raw, history=[history])['prefixes'], 'other platforms unchanged')
+        self.assertFalse(get(rows=raw+[line('rewound', 'old')])['prefixes'], 'do not restore abandoned turns')
+        persisted = raw[:2]+[line('native-input', 'old', message={'content': history['display']})]+raw[2:]
+        self.assertFalse(get(rows=persisted)['prefixes'], 'never duplicate an existing user row')
+        continuation = raw[:2]+[line('result', 'old', type='user', timestamp='2026-01-01T00:00:12Z',
+                                    message={'content':[{'type':'tool_result'}]})]+raw[2:]
+        self.assertFalse(get(rows=continuation)['prefixes'], 'a later tool gap is not a new input')
+
     def test_windows_tool_continuation_with_unpersisted_attachment_keeps_prompt(self):
         raw = [line('prompt', None, message={'content': 'Explain machine learning'}),
                line('call', 'prompt', type='assistant'),
