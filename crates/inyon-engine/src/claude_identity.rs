@@ -4,6 +4,9 @@ use std::io::Read;
 use std::path::Path;
 
 pub fn requested_pid(cmd: &str) -> Option<u32> {
+    // Host::exec prefixes all remote commands with its UTF-8 tmux wrapper.
+    // Strip exactly that inert wrapper, not arbitrary preceding shell commands.
+    let cmd = cmd.strip_prefix("case \"$(command -v tmux 2>/dev/null)\" in /*) tmux() { command tmux -u \"$@\"; };; esac\n").unwrap_or(cmd);
     let first = cmd.lines().next()?.strip_prefix("# inyon:claude-identity-v1 ")?;
     if !first.bytes().all(|b| b.is_ascii_digit()) { return None }
     first.parse().ok().filter(|pid| *pid != 0)
@@ -49,6 +52,8 @@ mod tests {
     #[test]
     fn only_the_exact_versioned_read_header_is_accelerated() {
         assert_eq!(requested_pid("# inyon:claude-identity-v1 123\ncat fallback"), Some(123));
+        assert_eq!(requested_pid("case \"$(command -v tmux 2>/dev/null)\" in /*) tmux() { command tmux -u \"$@\"; };; esac\n# inyon:claude-identity-v1 123\ncat fallback"), Some(123));
+        assert_eq!(requested_pid("echo preceding-command\n# inyon:claude-identity-v1 123\ncat fallback"), None);
         for command in ["# inyon:claude-identity-v1 0", "# inyon:claude-identity-v1 ../1", "# inyon:claude-identity-v1 1; echo x", "echo '# inyon:claude-identity-v1 1'", "# inyon:claude-identity-v2 1"] {
             assert_eq!(requested_pid(command), None);
         }
