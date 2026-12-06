@@ -50,7 +50,7 @@ fn a_finished_notification_quotes_the_start_of_the_agents_reply_from_its_transcr
         let size = text.len();
         let size_cmd = super::super::transcript_tail::size_command(&path, 0);
         let fake = Fake::install(move |_, cmd, _| if cmd == size_cmd { ok(&format!("{size} 1")) } else { ok("") });
-        machine("r", "local", json!([{ "id": "%9", "agent": { "kind": "claude", "pid": 7, "state": "idle", "transcriptPath": dir.path("s.jsonl") } }])).borrow_mut().hold_polls();
+        machine("r", "local", json!([{ "id": "%9", "agent": { "kind": "claude", "pid": 7, "state": "idle", "sessionId": "s", "transcriptPath": dir.path("s.jsonl") } }])).borrow_mut().hold_polls();
         let source = text.clone();
         let f = fake.clone();
         crate::platform::rt::spawn(async move {
