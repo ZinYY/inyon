@@ -856,7 +856,7 @@ echo "@@PS"
 # Only pane descendants need command lines. Unrelated processes (including this
 # large SSH probe command and desktop apps) need only a PID for liveness checks.
 # Keep five generations: find_agent searches four, then checks a wrapper child.
-inyon_roots=$(printf '%s\n' "$inyon_panes" | awk -F '\037' '{print $12}' | tr '\n' ' ')
+inyon_roots=$(printf '%s\n' "$inyon_panes" | awk -F '\037' 'index($0, "\037") == 0 { gsub(/\\\\/, "_"); gsub(/\\037/, "\037") } {print $12}' | tr '\n' ' ')
 # etimes (seconds) is Linux procps; elsewhere (macOS, BusyBox) etime is [[dd-]hh:]mm:ss
 { ps -e -o pid=,ppid=,etimes=,comm=,args= 2>/dev/null || ps -A -o pid=,ppid=,etime=,comm=,args= 2>/dev/null | awk '{
   n = split($3, t, /[-:]/); d = 0; h = 0
@@ -930,7 +930,7 @@ if [ -n "$agy_ids" ] && command -v sqlite3 >/dev/null 2>&1; then
 fi
 echo "@@AGYSTATUS"
 # status files of panes that closed over an hour ago only pile up
-live=" $(printf '%s\n' "$inyon_panes" | awk -F '\037' '{print $9}' | tr -d '%' | tr '\n' ' ') "
+live=" $(printf '%s\n' "$inyon_panes" | awk -F '\037' 'index($0, "\037") == 0 { gsub(/\\\\/, "_"); gsub(/\\037/, "\037") } {print $9}' | tr -d '%' | tr '\n' ' ') "
 for f in $(find "$HOME/.inyon/status" "$HOME/.inyon/panes" "$HOME/.inyon/agy-status" -maxdepth 1 -type f -mmin +60 2>/dev/null); do
   n=${f##*/}; n=${n%.*}
   case "$n" in ''|*[!0-9.]*) continue;; esac

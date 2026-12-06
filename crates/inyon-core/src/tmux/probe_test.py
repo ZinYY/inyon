@@ -33,15 +33,18 @@ class ProbeTest(unittest.TestCase):
                 p = bin_dir / name
                 p.write_text('#!/bin/sh\nexit 1\n')
                 p.chmod(0o755)
-            env = dict(os.environ, HOME=tmp)
-            result = subprocess.run(['/bin/sh', '-c', probe], env=env, capture_output=True, text=True, timeout=20, check=True)
-            self.assertEqual((home / 'calls').read_text(), 'call\n')
-            self.assertIn(row, result.stdout)
-            records = result.stdout.split('@@STATUS\n', 1)[1].split('@@END', 1)[0]
-            self.assertIn('3.1 ', records)
-            self.assertIn('{"live":true}', records)
-            self.assertNotIn('closed', records)
-            self.assertTrue((status / '9.1.json').exists(), 'recent closed records are retained on disk')
+            # tmux 3.4 escapes separators and backslashes; newer versions do not.
+            for count, encoded in enumerate([row, row.replace('San Diego', r'San\037Diego').replace('\\', '\\\\').replace('\x1f', r'\037')], 1):
+                (home / 'row').write_text(encoded + '\n')
+                env = dict(os.environ, HOME=tmp)
+                result = subprocess.run(['/bin/sh', '-c', probe], env=env, capture_output=True, text=True, timeout=20, check=True)
+                self.assertEqual((home / 'calls').read_text().count('call\n'), count)
+                self.assertIn(encoded, result.stdout)
+                records = result.stdout.split('@@STATUS\n', 1)[1].split('@@END', 1)[0]
+                self.assertIn('3.1 ', records)
+                self.assertIn('{"live":true}', records)
+                self.assertNotIn('closed', records)
+                self.assertTrue((status / '9.1.json').exists(), 'recent closed records are retained on disk')
 
 
 if __name__ == '__main__':
