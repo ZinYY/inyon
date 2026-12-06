@@ -218,6 +218,7 @@ pub struct HostRuntime {
     failures: u32,
     polling: bool,
     poll_again: bool,
+    completed_polls: u64,
     events: Option<StreamHandle>,
     cwd_map: HashMap<i64, Mapped>,
     status_cache: HashMap<i64, CachedStatus>,
@@ -277,6 +278,7 @@ impl HostRuntime {
             failures: 0,
             polling: false,
             poll_again: false,
+            completed_polls: 0,
             events: None,
             cwd_map: HashMap::new(),
             status_cache: HashMap::new(),
@@ -919,10 +921,16 @@ impl Registry {
     /// Refresh a single machine before rebuilding one of its chat readers.
     pub async fn refresh_one(&self, id: &str, ms: u64) {
         let Some(rt) = self.get(id) else { return };
+        // A poll already in flight may predate the action. Wait for the next
+        // one too, but not for unrelated hooks to stop requesting more polls.
+        let target = {
+            let r = rt.borrow();
+            r.completed_polls + if r.polling { 2 } else { 1 }
+        };
         self.refresh(id, 0);
         let until = now_ms() + ms;
         sleep(50).await;
-        while now_ms() < until && { let r = rt.borrow(); !r.stopped && (r.polling || r.poll_again) } {
+        while now_ms() < until && { let r = rt.borrow(); !r.stopped && r.completed_polls < target } {
             sleep(100).await;
         }
     }
@@ -949,7 +957,16 @@ impl Registry {
         }
         rt.borrow_mut().polling = true;
         let mut next = poll_ms();
-        match self.poll_once(&rt, &host).await {
+        let result = self.poll_once(&rt, &host).await;
+        // An idle node may have no recent operation traffic. Check a cheap
+        // command before treating a slow inventory as a lost connection.
+        if result.as_ref().is_err_and(|e| e.contains("timed out"))
+            && reached_through_inyon(&config) && node_link::is_up(&config.id)
+            && rt.borrow().state.status == HostStatus::Online && !node_link::replied_recently(&config.id)
+        {
+            let _ = host.exec("true", ExecOptions::timeout(2000)).await;
+        }
+        match result {
             Ok(()) => {}
             // the read in flight when the connection dropped: not a fault of the machine's
             Err(_) if reached_through_inyon(&config) && node_link::reconnecting(&config.id) => next = 1000,
@@ -988,6 +1005,7 @@ impl Registry {
         }
         let mut r = rt.borrow_mut();
         r.polling = false;
+        r.completed_polls += 1;
         if r.stopped {
             return;
         }

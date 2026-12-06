@@ -727,6 +727,15 @@ fn the_release_checksums_count_only_with_a_good_signature_from_the_release_key()
 }
 
 #[test]
+fn a_node_only_release_is_bound_to_the_exact_signed_version_text() {
+    let sums = format!("{}  version.txt\n", digest(b"0.24.0\n"));
+    assert!(list_matches_version(&sums, "0.24.0"));
+    assert!(!list_matches_version(&sums, "0.24.1"));
+    assert!(!list_matches_version(&sums.replace("version.txt", "other.txt"), "0.24.0"));
+    assert!(!list_matches_version(&format!("{}  version.txt\n", "a".repeat(64)), "0.24.0"));
+}
+
+#[test]
 fn only_a_mock_release_may_name_another_signing_key() {
     // SAFETY: no other test in this binary reads INYON_SIGNING_KEY
     unsafe { std::env::set_var("INYON_SIGNING_KEY", format!("untrusted comment: test key\n{TEST_KEY}\n")) };

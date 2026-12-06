@@ -273,11 +273,11 @@ pub fn from_listing(base: &str) -> bool {
 }
 
 /// latest.json isn't signed, so it only chooses which release to fetch; the signed SHA256SUMS has
-/// to agree. Each release lists its APK as inyon-<version>.apk, so a list without the one for
-/// `version` belongs to another release: an old copy, or the website caught mid-update.
+/// to agree, using a versioned APK name or the exact checksum of version.txt in
+/// hub/node-only releases. Neither an unsigned version nor a file name alone suffices.
 pub fn check_listed_version(sums: &str, version: &str) -> Result<(), Error> {
     let apk = format!("inyon-{version}.apk");
-    if sum_for(sums, &apk).is_some() {
+    if sum_for(sums, &apk).is_some() || sum_for(sums, "version.txt") == Some(sha256(format!("{version}\n").as_bytes())) {
         return Ok(());
     }
     Err(err(format!("The release's signed checksum list isn't the one for Inyon {version} (it doesn't list {apk}), so nothing was changed. Try again later.")))
@@ -1109,6 +1109,9 @@ mod tests {
         let e = check_listed_version(&sums, "0.14.1").unwrap_err().to_string();
         assert_eq!(e, "The release's signed checksum list isn't the one for Inyon 0.14.1 (it doesn't list inyon-0.14.1.apk), so nothing was changed. Try again later.");
         assert!(check_listed_version(&format!("{}  inyon-linux-x64\n", "a".repeat(64)), "0.14.0").is_err());
+        let nodes = format!("{}  version.txt\n", sha256(b"0.14.0\n"));
+        assert!(check_listed_version(&nodes, "0.14.0").is_ok());
+        assert!(check_listed_version(&nodes, "0.14.1").is_err());
     }
 
     #[test]

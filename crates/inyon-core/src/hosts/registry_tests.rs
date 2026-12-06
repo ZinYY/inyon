@@ -36,6 +36,31 @@ fn node_inventory_recovers_promptly_with_bounded_serial_retries() {
 }
 
 #[test]
+fn refreshing_chat_waits_for_its_fresh_poll_not_for_other_sessions_to_go_quiet() {
+    run(|| async {
+        let me = registry();
+        let rt = runtime("refresh-busy", one_pane("refresh-busy", "working", None));
+        rt.borrow_mut().polling = true;
+        me.insert_runtime("refresh-busy", rt.clone());
+        let producer = rt.clone();
+        spawn(async move {
+            wait(100).await;
+            producer.borrow_mut().completed_polls += 1;
+            // The first result predated the request; a newer poll must finish.
+            wait(300).await;
+            producer.borrow_mut().completed_polls += 1;
+            // Other sessions keep requesting inventory, so the queue stays busy.
+            producer.borrow_mut().poll_again = true;
+        });
+        let start = now_ms();
+        me.refresh_one("refresh-busy", 6000).await;
+        assert!((400..1000).contains(&(now_ms() - start)));
+        assert!(rt.borrow().poll_again);
+        rt.borrow_mut().stopped = true;
+    });
+}
+
+#[test]
 fn renames_and_metadata_do_not_make_live_status_look_stalled() {
     use crate::test_support::{sh, TempDir};
     let dir = TempDir::new("inyon-reporting-");

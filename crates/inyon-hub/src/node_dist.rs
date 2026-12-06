@@ -217,9 +217,8 @@ pub async fn signed_sums(base: &str, key: &str, version: &str, get: Get) -> HubR
 }
 
 /// signed_sums, with the signature: machines check it themselves before an update (/node/release/).
-/// Each release lists its APK as inyon-<version>.apk, the rule `inyon update` holds the website
-/// to: a list without the one for `version` (this hub's) is another release's, an old copy on a
-/// mirror or one caught mid-update, and nothing from it is handed out.
+/// The signed list must bind this exact version, through its versioned APK name
+/// or the checksum of version.txt for hub/node-only releases.
 pub async fn signed_list(base: &str, key: &str, version: &str, get: Get) -> HubResult<Signed> {
     let (status, sums) = get(format!("{base}/SHA256SUMS")).await.map_err(HubError::plain)?;
     if !(200..300).contains(&status) {
@@ -240,10 +239,17 @@ pub async fn signed_list(base: &str, key: &str, version: &str, get: Get) -> HubR
     }
     let sums = String::from_utf8(sums).map_err(|_| http(502, format!("The checksums of Inyon {VERSION} aren't text")))?;
     let apk = format!("inyon-{version}.apk");
-    if sum_for(&sums, &apk).is_none() {
+    // Hub/node-only releases have no Android APK. Their signed version.txt
+    // checksum binds the exact version just as the versioned APK name does.
+    if !list_matches_version(&sums, version) {
         return Err(http(502, format!("The signed checksums at {base} aren't the ones for Inyon {version} (they don't list {apk}), so nothing from that release is handed out")));
     }
     Ok(Signed { sums, sig })
+}
+
+fn list_matches_version(sums: &str, version: &str) -> bool {
+    sum_for(sums, &format!("inyon-{version}.apk")).is_some()
+        || sum_for(sums, "version.txt") == Some(digest(format!("{version}\n").as_bytes()))
 }
 
 /// What a machine hears when it asks a hub that runs from a checkout for the signed list.
