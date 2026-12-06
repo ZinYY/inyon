@@ -22,6 +22,31 @@ use crate::tmux::tmux::{AgentProc, ProbeResult, TmuxProbe};
 const R100: usize = 100;
 
 #[test]
+fn clearing_observes_the_new_identity_without_waiting_for_the_inventory_queue() {
+    run(|| async {
+        let reads = Rc::new(Cell::new(0));
+        let seen = reads.clone();
+        Fake::install(move |_, cmd, _| {
+            if !cmd.contains("@@CAP") { return ok(""); }
+            let n = seen.get(); seen.set(n + 1);
+            let draft = if n == 1 { "still redrawing" } else { "" };
+            ok(&format!("@@CAP %9\n● Done.\n{}\n❯ {draft}\n{}\n  ⏵⏵ bypass permissions on\n", "─".repeat(100), "─".repeat(100)))
+        });
+        pane("clear-identity", json!([{ "id":"%9", "width":100,
+            "agent":{"kind":"claude","pid":7,"state":"idle","sessionId":"old"} }]));
+        spawn(async {
+            sleep(500).await;
+            registry().update_pane("clear-identity", "%9", |p| p.agent.as_mut().unwrap().session_id = Some("new".into()));
+        });
+        let started = now_ms();
+        wait_for_clear("clear-identity", "%9", AgentKind::Claude, 7, Some("old")).await.unwrap();
+        assert!(now_ms() - started >= 2000, "wait for identity and consecutive empty frames");
+        assert!(now_ms() - started < 4000, "do not wait for an unrelated inventory queue");
+        assert!(reads.get() >= 4, "a transient empty frame must not unlock the composer");
+    });
+}
+
+#[test]
 fn clear_waits_for_a_new_identity_and_a_ready_empty_input() {
     let ready: ScreenState = serde_json::from_value(json!({ "working": false, "width": 100, "inputVisible": true })).unwrap();
     assert!(!clear_ready(Some("old"), Some("old"), false, &ready));

@@ -242,10 +242,11 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
     let deadline = now_ms() + 60_000;
     let mut stable = 0;
     let mut identity = None;
+    // Let inventory establish the new identity in the background. Waiting for
+    // its whole queue here adds another scan even if a hook already identified
+    // this pane. Never accept the old identity merely because its input is empty.
+    registry().refresh(host, 0);
     while now_ms() < deadline {
-        // Once the new identity and empty input have been observed, confirm
-        // stability with another fresh screen, not another whole-machine scan.
-        if stable == 0 { registry().refresh_one(host, 6000).await; }
         let Some(agent) = registry().find_pane(host, pane).and_then(|f| f.pane.agent) else {
             stable = 0;
             sleep(500).await;
@@ -254,8 +255,16 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
         if agent.kind != kind || agent.pid != pid {
             return Err(http(409, "The agent changed while clearing. Open the terminal to check before sending."));
         }
+        let blank_codex = kind == AgentKind::Codex && registry().codex_is_empty(host, pane);
+        if !agent.session_id.as_deref().is_some_and(|id| Some(id) != before)
+            && !(agent.session_id.is_none() && blank_codex)
+        {
+            stable = 0;
+            sleep(250).await;
+            continue;
+        }
         let screen = current_screen(host, pane).await?;
-        if clear_ready(before, agent.session_id.as_deref(), kind == AgentKind::Codex && registry().codex_is_empty(host, pane), &screen) {
+        if clear_ready(before, agent.session_id.as_deref(), blank_codex, &screen) {
             stable = if identity.as_ref() == Some(&agent.session_id) { stable + 1 } else { 1 };
             identity = Some(agent.session_id.clone());
             if stable >= 2 {
