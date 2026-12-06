@@ -256,6 +256,7 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
     // this pane. Never accept the old identity merely because its input is empty.
     registry().refresh(host, 0);
     while now_ms() < deadline {
+        let cycle = now_ms();
         let screen = if kind == AgentKind::Claude && identity.is_none() {
             // An unrelated pane must not hold up confirmation of this /clear.
             // The native PID record is validated against the live process start.
@@ -267,7 +268,7 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
         } else { None };
         let Some(agent) = registry().find_pane(host, pane).and_then(|f| f.pane.agent) else {
             stable = 0;
-            sleep(500).await;
+            sleep(500u64.saturating_sub(now_ms().saturating_sub(cycle))).await;
             continue;
         };
         if agent.kind != kind || agent.pid != pid {
@@ -278,7 +279,7 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
             && !(agent.session_id.is_none() && blank_codex)
         {
             stable = 0;
-            sleep(250).await;
+            sleep(250u64.saturating_sub(now_ms().saturating_sub(cycle))).await;
             continue;
         }
         let screen = match screen { Some(s) => s, None => current_screen(host, pane).await? };
@@ -293,7 +294,7 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
                 return Ok(());
             }
         } else { stable = 0; }
-        sleep(500).await;
+        sleep(500u64.saturating_sub(now_ms().saturating_sub(cycle))).await;
     }
     Err(http(409, "Could not confirm that the conversation finished clearing. Refresh its status or open the terminal before sending another message."))
 }

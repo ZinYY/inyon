@@ -1004,6 +1004,13 @@ impl ChatWatcher {
         st.ready && st.transcript.is_some() && st.tail.is_some()
     }
 
+    /// The reader has already switched to this identity, even while its initial
+    /// read is in flight. Following/snapshot checks still gate publication.
+    pub fn reading_transcript(&self, path: &str) -> bool {
+        let st = self.st.borrow();
+        st.transcript.as_deref() == Some(path)
+    }
+
     // ---------- sends (what reached the agent) ----------
 
     pub fn track_send(&self, id: &str, text: &str, setting: bool) {

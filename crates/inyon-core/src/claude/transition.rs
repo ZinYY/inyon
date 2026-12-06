@@ -39,12 +39,17 @@ fn screen_ready(screen: &ScreenState, options: &RefreshOptions) -> bool {
             || (screen.input_visible == Some(true) && screen.prompt.is_none() && screen.dialog.is_none()))
 }
 
+fn already_refreshing(before: Option<&str>, current: Option<&str>, reading: bool) -> bool {
+    reading && before.zip(current).is_some_and(|(before, current)| before != current)
+}
+
 pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResult<RefreshedConversation> {
     let deadline = now_ms() + 90_000;
     let mut stable = 0;
     let mut previous = None;
     let mut reloaded = false;
     while now_ms() < deadline {
+        let cycle = now_ms();
         // Claude publishes its current conversation in a PID record validated
         // against the live process start token. Confirm this pane directly on
         // every frame; unrelated sessions need not finish a full inventory first.
@@ -73,7 +78,7 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
             }
             stable = 0;
             previous = None;
-            sleep(500).await;
+            sleep(500u64.saturating_sub(now_ms().saturating_sub(cycle))).await;
             continue;
         };
         let agent = found.pane.agent.as_ref();
@@ -97,7 +102,9 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
             previous = identity.clone();
             if stable >= 3 {
                 let prompt = screen.prompt.is_some() || screen.dialog.is_some();
-                if !options.read_only && !reloaded && !prompt && agent.and_then(|a| a.transcript_path.as_deref()).is_some_and(|s| !s.is_empty()) {
+                let switched_reader = agent.is_some_and(|a| already_refreshing(options.different_from.as_deref(), a.session_id.as_deref(),
+                    a.transcript_path.as_deref().is_some_and(|path| w.reading_transcript(path))));
+                if !options.read_only && !reloaded && !prompt && !switched_reader && agent.and_then(|a| a.transcript_path.as_deref()).is_some_and(|s| !s.is_empty()) {
                     watchers().reload(host, pane)?;
                     reloaded = true;
                 }
@@ -115,7 +122,9 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
             stable = 0;
             previous = identity;
         }
-        sleep(500).await;
+        // A slow remote read already spaces consecutive observations. Count it
+        // toward the polling interval instead of paying another full delay.
+        sleep(500u64.saturating_sub(now_ms().saturating_sub(cycle))).await;
     }
     Err(http(409, "The conversation has not finished changing. Refresh its status or check the terminal before continuing."))
 }
@@ -123,6 +132,14 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_changed_identity_with_its_own_reader_skips_reloading() {
+        assert!(already_refreshing(Some("old"), Some("new"), true));
+        assert!(!already_refreshing(Some("old"), Some("new"), false));
+        assert!(!already_refreshing(Some("same"), Some("same"), true), "rewind/compact of the same file still reloads");
+        assert!(!already_refreshing(None, Some("new"), true), "a manual refresh still reloads");
+        assert!(!already_refreshing(Some("old"), None, true), "an unidentified conversation cannot reuse history");
+    }
     #[test]
     fn a_new_pane_can_appear_after_refresh_starts() {
         crate::test_support::rt::run(|| async {
