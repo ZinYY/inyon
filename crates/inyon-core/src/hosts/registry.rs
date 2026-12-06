@@ -720,8 +720,10 @@ impl Registry {
             a.activity = None;
             a.background = None;
             r.identity_revision += 1;
+            r.state.updated_at = now_ms();
         }
         self.diff_notify(&rt, &prev);
+        self.emit(RegistryEvent::Overview);
         Ok(())
     }
 
