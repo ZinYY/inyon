@@ -8,6 +8,42 @@ def line(uid, parent, **extra):
 
 
 class BranchTests(unittest.TestCase):
+    def test_windows_resume_gap_retains_verified_history_without_inventing_input(self):
+        raw = [line('morning', None, message={'content': 'A quiet San Diego morning?'}),
+               line('reply', 'morning', type='assistant'),
+               line('duration', 'reply', type='system', subtype='turn_duration'),
+               line('resumed-thinking', 'unpersisted-prompt', type='assistant'),
+               line('resumed-reply', 'resumed-thinking', type='assistant')]
+        result = index(raw, windows_psmux=True)
+        self.assertEqual(set(result['known']), {'morning', 'reply', 'duration', 'resumed-thinking', 'resumed-reply'})
+        self.assertFalse(result['prefixes'], 'missing user text is not guessed')
+        self.assertTrue(result['repair_pending'])
+        self.assertEqual(set(index(raw)['known']), {'resumed-thinking', 'resumed-reply'})
+        # A later explicit root or known rewind parent still excludes abandoned turns.
+        self.assertEqual(set(index(raw + [line('new', None)], windows_psmux=True)['known']), {'new'})
+        self.assertEqual(set(index(raw + [line('rewound', 'reply')], windows_psmux=True)['known']), {'morning', 'reply', 'rewound'})
+        self.assertEqual(set(index(raw, 'morning', sum(map(len, raw)), True)['known']), set())
+
+    def test_forward_parent_is_resolved_without_bridging_and_reconnect_signature_is_stable(self):
+        prefix = [line('old', None), line('old-answer', 'old', type='assistant')]
+        raw = prefix + [line('answer', 'late-user', type='assistant'), line('late-user', None), line('end', 'answer', type='system')]
+        self.assertEqual(set(index(raw, windows_psmux=True)['known']), {'late-user', 'answer', 'end'})
+        gap = prefix + [line('next', 'missing-user', type='assistant')]
+        first = index(gap, windows_psmux=True)
+        second = index(gap + [line('duration', 'next', type='system')], windows_psmux=True)
+        self.assertEqual(first['signature'], second['signature'])
+        self.assertNotEqual(first['signature'], index(gap + [line('rewind', 'old')], windows_psmux=True)['signature'])
+
+    def test_parallel_tool_results_are_kept_including_out_of_order_completion(self):
+        raw = [line('prompt', None),
+               line('call-a', 'prompt', type='assistant', message={'id':'message-1','content':[{'type':'tool_use','id':'a'}]}),
+               line('call-b', 'call-a', type='assistant', message={'id':'message-1','content':[{'type':'tool_use','id':'b'}]}),
+               line('result-b', 'call-b', message={'content':[{'type':'tool_result','tool_use_id':'b'}]}),
+               line('result-a', 'call-a', message={'content':[{'type':'tool_result','tool_use_id':'a'}]}),
+               line('answer', 'result-a', type='assistant')]
+        self.assertEqual(set(index(raw)['known']), {'prompt','call-a','call-b','result-a','result-b','answer'})
+        self.assertEqual(set(index(raw + [line('replacement','prompt')])['known']), {'prompt','replacement'})
+
     def test_windows_missing_pasted_prompt_is_restored_before_its_linked_response(self):
         raw = [line('answer', 'missing-user', type='assistant', timestamp='2026-01-01T00:00:01Z'),
                line('call', 'answer', type='assistant'),

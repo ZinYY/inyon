@@ -19,14 +19,7 @@ pub fn utf8_length(s: &str) -> usize {
 /// Read complete lines as bytes: mawk's interactive mode on Ubuntu can truncate a long
 /// JSON record at 4096 bytes and silently stop. Preserve the original byte count before
 /// slimming images, and flush each record so a quiet live stream never buffers a reply.
-const SLIM: &str = r#"import re, sys
-image = re.compile(rb'("data":"|;base64,)[A-Za-z0-9+/=]{1024,}')
-for line in sys.stdin.buffer:
-    size = len(line)
-    slim = image.sub(lambda m: m.group(1) + '…'.encode('utf-8'), line) if b'base64' in line else line
-    sys.stdout.buffer.write(b'\x1e%d\n' % size + slim)
-    sys.stdout.buffer.flush()
-"#;
+const SLIM: &str = include_str!("transcript_slim.py");
 
 /// Follows `path` from byte `from`; `slim` drops image data on the far side (for remote
 /// machines). With `follow` off it reads to the end and exits.

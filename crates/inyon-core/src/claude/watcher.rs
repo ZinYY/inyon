@@ -110,6 +110,7 @@ pub struct Parked {
     meta: TranscriptMeta,
     info: ChatInfo,
     older: Option<u64>,
+    branch_signature: Option<String>,
 }
 
 /// Someone watching a chat (a phone, a browser tab).
@@ -204,6 +205,7 @@ struct State {
     /// those earlier lines wait here until scrolling back reaches the start of this file.
     held_history: Option<Vec<String>>,
     claude_branch: Option<super::branch::Branch>,
+    branch_signature: Option<String>,
     claude_rewind: Option<(String, String, u64)>,
     claude_start: f64,
     /// Earlier Codex segments may precede a cached/trimmed first item. Resolve them again
@@ -353,6 +355,7 @@ impl ChatWatcher {
                 codex: false,
                 held_history: None,
                 claude_branch: None,
+                branch_signature: None,
                 claude_rewind: None,
                 claude_start: 0.0,
                 history_pending: false,
@@ -566,6 +569,7 @@ impl ChatWatcher {
                         meta,
                         info: cached.info.clone(),
                         older: at.older,
+                        branch_signature: at.branch_signature.clone(),
                     });
                 }
             }
@@ -602,6 +606,7 @@ impl ChatWatcher {
         st.meta = p.meta;
         st.info = ChatInfo { goal: None, ..p.info };
         st.older_from = p.older;
+        st.branch_signature = p.branch_signature;
         st.history_pending = p.codex && p.older.is_some();
         st.goal_unsure = true;
         st.ready = true;
@@ -626,6 +631,7 @@ impl ChatWatcher {
             meta: st.meta.clone(),
             info: st.info.clone(),
             older: st.older_from,
+            branch_signature: st.branch_signature.clone(),
         })
     }
 
@@ -681,7 +687,7 @@ impl ChatWatcher {
                 }
             }
             let at = match (&st.reader, &st.transcript) {
-                (Some(r), Some(_)) => Some(ChatAt { offset: r.offset, seq: st.seq, codex: st.codex, agent: st.agent, meta: save_meta(&st.meta), older, reader: Some(READER) }),
+                (Some(r), Some(_)) => Some(ChatAt { offset: r.offset, seq: st.seq, codex: st.codex, agent: st.agent, meta: save_meta(&st.meta), older, reader: Some(READER), branch_signature: st.branch_signature.clone() }),
                 _ => None,
             };
             (at, first, st.info.clone(), st.transcript.clone(), st.proc.clone(), st.items[first..].to_vec())
@@ -1532,6 +1538,7 @@ impl ChatWatcher {
             st.transcript = None;
             st.reader = None;
             st.claude_branch = None;
+            st.branch_signature = None;
             st.claude_rewind = None;
             st.items = vec![];
             st.meta = new_meta();
@@ -2043,6 +2050,7 @@ impl ChatWatcher {
             st.goal_unsure = false;
             st.held_history = None;
             st.claude_branch = None;
+            st.branch_signature = None;
             st.history_pending = false;
         }
         self.stop_live();
@@ -2151,11 +2159,13 @@ impl ChatWatcher {
             let branch = host.run(&super::branch::command(&path, selected.as_ref(), windows_psmux)).await.ok()
                 .and_then(|r| serde_json::from_str::<super::branch::Branch>(&r.stdout).ok());
             if self.stale(gen) { return; }
-            if again && branch.as_ref().is_some_and(|b| b.needs_replay()) {
+            if again && branch.as_ref().is_some_and(|b| b.changed_since(self.st.borrow().branch_signature.as_deref())) {
                 again = false;
                 self.restart();
             }
-            self.st.borrow_mut().claude_branch = branch;
+            let mut st = self.st.borrow_mut();
+            st.branch_signature = branch.as_ref().and_then(|b| b.signature().map(str::to_owned));
+            st.claude_branch = branch;
         }
         let offset = if again { self.st.borrow().reader.as_ref().map_or(0, |r| r.offset) } else { 0 };
         let Ok(r) = host.run(&size_command(&path, offset)).await else { return };

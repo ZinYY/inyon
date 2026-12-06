@@ -22,9 +22,18 @@ pub struct Branch {
     repair_pending: bool,
     #[serde(default)]
     repair_enabled: bool,
+    #[serde(default)]
+    signature: Option<String>,
 }
 impl Branch {
     pub fn needs_replay(&self) -> bool { !self.discarded.is_empty() || self.bridged || !self.prefixes.is_empty() }
+    pub fn signature(&self) -> Option<&str> { self.signature.as_deref() }
+    pub fn changed_since(&self, saved: Option<&str>) -> bool {
+        match (self.signature(), saved) {
+            (Some(current), Some(saved)) => current != saved,
+            _ => self.needs_replay(),
+        }
+    }
     /// A native last-prompt leaf can recover a missing Windows user row. Place
     /// it immediately before its response, regardless of physical file order.
     pub fn prefix(&self, entry: &Value) -> Option<&Value> {
@@ -116,6 +125,15 @@ pub fn confirmation(lines: &[String], items: &[inyon_protocol::ChatItem]) -> Opt
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn unchanged_branch_projections_resume_at_the_saved_offset() {
+        let branch: Branch = serde_json::from_value(json!({"bridged":true,"discarded":["old"],"signature":"same"})).unwrap();
+        assert!(!branch.changed_since(Some("same")));
+        assert!(branch.changed_since(Some("older")));
+        assert!(branch.changed_since(None));
+        let root: Branch = serde_json::from_value(json!({"signature":"empty"})).unwrap();
+        assert!(root.changed_since(Some("same")), "rewinding to an empty branch also rebuilds");
+    }
     #[test]
     fn missing_windows_prompt_reloads_when_its_native_leaf_receipt_arrives() {
         let mut branch: Branch = serde_json::from_value(json!({"known":["old"], "leaf":"old", "size":100, "repair_enabled":true})).unwrap();

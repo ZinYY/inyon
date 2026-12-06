@@ -16,7 +16,7 @@ use crate::platform::store::{key_part, kv};
 pub const KEEP: usize = 300;
 /// Bumped when reading a transcript changes how the summary is built (tasks, queue, subagents), so
 /// a chat saved by an older reader is read again from the start instead of carrying its mistakes on.
-pub const READER: u32 = 10;
+pub const READER: u32 = 11;
 
 fn store_key(key: &str) -> String {
     format!("chats/{}", key_part(key))
@@ -37,6 +37,8 @@ pub struct ChatAt {
     pub older: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reader: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

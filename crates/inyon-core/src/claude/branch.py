@@ -1,5 +1,6 @@
 """Index Claude's current parent-UUID chain without copying conversation content."""
 import json
+import hashlib
 import re
 import sys
 
@@ -18,7 +19,7 @@ def prompt_key(value):
 def index(lines, before=None, since=0, windows_psmux=False):
     parents = {}
     tool_gaps = {}
-    pending_tool_result = False
+    assistant_groups, result_calls, calls = {}, {}, {}
     leaf = None
     size = 0
     new_turn = False
@@ -47,6 +48,15 @@ def index(lines, before=None, since=0, windows_psmux=False):
         if not isinstance(uid, str) or 'parentUuid' not in row or row.get('isSidechain'):
             continue
         content = row.get('message', {}).get('content')
+        if row.get('type') == 'assistant':
+            group = row.get('message', {}).get('id')
+            if isinstance(group, str):
+                assistant_groups.setdefault(group, set()).add(uid)
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get('type') == 'tool_use':
+                    calls[block.get('id')] = uid
+        elif row.get('type') == 'user':
+            result_calls[uid] = [b.get('tool_use_id') for b in content if isinstance(b, dict) and b.get('type') == 'tool_result'] if isinstance(content, list) else []
         kinds[uid] = row.get('type')
         times[uid] = row.get('timestamp', '')
         if row.get('type') == 'user' and not row.get('isMeta'):
@@ -60,16 +70,13 @@ def index(lines, before=None, since=0, windows_psmux=False):
             elif isinstance(content, list) and content and all(b.get('type') != 'tool_result' for b in content):
                 new_turn = True
         parent = row.get('parentUuid')
-        # Windows Claude 2.1.317 can reference an unpersisted runtime attachment
-        # between a tool result and the assistant's continuation. A missing UUID
-        # is not evidence of a rewind. Bridge only that tool continuation, never
-        # an arbitrary human turn, an explicit root, or a parent present on disk.
-        if windows_psmux and row.get('type') == 'assistant' and pending_tool_result and isinstance(parent, str) and leaf:
+        # Windows can omit runtime/user records after resume as well as between
+        # tool results. A dangling assistant parent does not prove a rewind.
+        # Keep the preceding verified segment as history, without inventing the
+        # missing input. Explicit roots, human turns and known rewind parents
+        # never use this fallback. Resolve forward references after the scan.
+        if windows_psmux and row.get('type') == 'assistant' and isinstance(parent, str) and leaf:
             tool_gaps[uid] = (parent, leaf)
-        if row.get('type') == 'user':
-            pending_tool_result = isinstance(content, list) and any(b.get('type') == 'tool_result' for b in content if isinstance(b, dict))
-        elif row.get('type') == 'assistant':
-            pending_tool_result = False
         # Compaction starts a new context, but its earlier conversation is still history.
         if row.get('subtype') == 'compact_boundary' and parent is None:
             # The logical parent can be an attachment that Claude never persisted.
@@ -84,16 +91,31 @@ def index(lines, before=None, since=0, windows_psmux=False):
         if uid not in parents:
             parents[uid] = parent if isinstance(parent, str) else None
         leaf = uid
-    for uid, (parent, previous) in tool_gaps.items():
-        if parent not in parents:
-            parents[uid] = previous
+    gaps = {uid: previous for uid, (parent, previous) in tool_gaps.items() if parent not in parents}
     if before in parents and not new_turn:
         leaf = parents[before]
     active = set()
-    at = leaf
-    while at in parents and at not in active:
+    # Parallel tool results point at their own call, not necessarily the previous
+    # physical record. Keep siblings of an active assistant message and their
+    # results; a linear parent walk otherwise silently drops completed tools.
+    related = {}
+    for group in assistant_groups.values():
+        for uid in group:
+            related.setdefault(uid, set()).update(group - {uid})
+    for uid, ids in result_calls.items():
+        for call in ids:
+            if call in calls:
+                related.setdefault(calls[call], set()).add(uid)
+    pending = [leaf]
+    while pending:
+        at = pending.pop()
+        if at not in parents or at in active:
+            continue
         active.add(at)
-        at = parents[at]
+        pending.append(parents[at])
+        if at in gaps:
+            pending.append(gaps[at])
+        pending.extend(related.get(at, ()))
     prefixes, ambiguous = {}, set()
     if windows_psmux:
         for tip, prompt, text in last_prompts:
@@ -116,8 +138,10 @@ def index(lines, before=None, since=0, windows_psmux=False):
             prefixes[first_assistant] = recovered
         for uid in ambiguous:
             prefixes.pop(uid, None)
-    return {'known': list(active), 'discarded': list(set(parents) - active), 'leaf': leaf, 'size': size,
-            'bridged': any(parent not in parents for parent, _ in tool_gaps.values()), 'prefixes': prefixes, 'repair_enabled': windows_psmux,
+    discarded = sorted(set(parents) - active)
+    signature = hashlib.sha256(json.dumps([discarded, sorted((k, v) for k, v in gaps.items() if k in active), prefixes], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return {'known': list(active), 'discarded': discarded, 'leaf': leaf, 'size': size, 'signature': signature,
+            'bridged': bool(gaps), 'prefixes': prefixes, 'repair_enabled': windows_psmux,
             'repair_pending': windows_psmux and any(kinds.get(uid) == 'assistant' and isinstance(parents[uid], str)
                 and parents[uid] not in parents and uid not in prefixes for uid in active)}
 

@@ -86,6 +86,29 @@ mod with_sh {
         e["message"]["content"][0]["text"].as_str().unwrap_or("").to_owned()
     }
 
+    #[test]
+    fn skipped_diagnostics_keep_resume_and_range_offsets_exact() {
+        let d = dir();
+        let file = d.path("diagnostics.jsonl");
+        let first = user(1, "San Diego morning", false);
+        let diagnostic = format!("{}\n", json!({"type":"api-request-blob","message":{"content":"X".repeat(300_000)}}));
+        let second = user(2, "Balboa Park afternoon", false);
+        std::fs::write(&file, first.clone() + &diagnostic + &second + &diagnostic).unwrap();
+        let output = lines(&tail_command(file.to_str().unwrap(), 0, true, false));
+        assert!(output.join("\n").len() < 2000);
+        let mut reader = TranscriptReader::new(0);
+        let messages: Vec<String> = output.iter().filter_map(|l| reader.line(l).and_then(|r| r.entry))
+            .filter(|v| v.get("message").is_some()).map(|v| text_of(&v)).collect();
+        assert_eq!(messages, ["San Diego morning", "Balboa Park afternoon"]);
+        assert_eq!(reader.offset, size(&file), "a final skipped record commits its original bytes");
+        let offset = (first.len() + diagnostic.len()) as u64;
+        let mut resumed = TranscriptReader::new(offset);
+        let messages: Vec<String> = lines(&range_command(file.to_str().unwrap(), offset, size(&file), true)).iter()
+            .filter_map(|l| resumed.line(l).and_then(|r| r.entry)).filter(|v| v.get("message").is_some()).map(|v| text_of(&v)).collect();
+        assert_eq!(messages, ["Balboa Park afternoon"]);
+        assert_eq!(resumed.offset, size(&file));
+    }
+
     /// drops image data on the far side but counts every byte of the file
     #[test]
     fn drops_image_data_on_the_far_side_but_counts_every_byte_of_the_file() {
