@@ -86,8 +86,9 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         w.sync();
         // This also saves Claude's selected rewind branch and restored input before
         // any replacement reader is created. Never replace it mid-picker.
-        w.poll_screen().await;
-        let screen = if stopped { w.screen() } else { current_screen(host, pane).await? };
+        let native = w.poll_native_screen().await;
+        let screen = if stopped { w.screen() } else if let Some(screen) = native { screen }
+            else { current_screen(host, pane).await? };
         if matches && (stopped || screen_ready(&screen, &options)) {
             stable = if previous == identity { stable + 1 } else { 1 };
             previous = identity.clone();

@@ -133,6 +133,30 @@ fn bursts_of_terminal_output_do_not_overlap_screen_reads() {
 }
 
 #[test]
+fn transition_reads_share_one_fresh_native_frame_without_the_working_overlay() {
+    run(|| async {
+        let fake = Fake::install(|_, cmd, _| if cmd.contains("capture-pane") {
+            ok(&format!("@@CAP %9\n{}\n❯ \n{}\n? for shortcuts", "─".repeat(100), "─".repeat(100)))
+        } else { ok("") });
+        machine("native-frame", "local", json!([{ "id":"%9", "width":100,
+            "agent":{"kind":"claude","pid":7,"state":"working"} }])).borrow_mut().hold_polls();
+        let w = watchers().get("native-frame", "%9");
+        wait(30).await;
+        fake.calls.borrow_mut().clear();
+        let frames = futures_util::future::join_all([w.poll_native_screen(), w.poll_native_screen()]).await;
+        for frame in frames {
+            let frame = frame.expect("a fresh native capture");
+            assert!(!frame.working);
+            assert_eq!(frame.input_visible, Some(true));
+        }
+        assert!(w.screen().working, "the chat overlay remains available independently");
+        assert_eq!(fake.cmds().iter().filter(|s| s.contains("capture-pane")).count(), 1);
+        w.stop();
+        assert!(w.poll_native_screen().await.is_none(), "a stopped reader never returns a cached frame");
+    });
+}
+
+#[test]
 fn native_claude_stream_is_independent_of_screen_polls_and_rejects_old_session_frames() {
     run(|| async {
         use inyon_protocol::claude_stream::{DisplayEvent, DisplaySnapshot};

@@ -223,7 +223,7 @@ struct State {
     pending: Vec<ChatItem>,
     flush_timer: Option<Timer>,
     screen_timer: Option<Timer>,
-    screen_read: Option<Deferred<()>>,
+    screen_read: Option<Deferred<Option<ScreenState>>>,
     screen_again: bool,
     idle_timer: Option<Timer>,
     stopped: bool,
@@ -2885,9 +2885,16 @@ impl ChatWatcher {
     }
 
     pub async fn poll_screen(&self) {
+        let _ = self.poll_native_screen().await;
+    }
+
+    /// Return the fresh native frame from the same read that updates chat/rewind
+    /// state. Cached Working overlays must not hold a completed transition open.
+    /// None means no valid frame was read, so callers must not reuse old state.
+    pub async fn poll_native_screen(&self) -> Option<ScreenState> {
         let (done, joined) = {
             let mut st = self.st.borrow_mut();
-            if st.stopped { return; }
+            if st.stopped { return None; }
             if let Some(done) = st.screen_read.clone() {
                 st.screen_again = true;
                 (done, true)
@@ -2900,44 +2907,50 @@ impl ChatWatcher {
         };
         // Explicit callers still wait for a completed read; output notifications
         // share that work instead of launching another capture.
-        if joined { done.wait().await; return; }
-        let _ = self.read_screen().await;
+        if joined { done.wait().await; return done.value().flatten(); }
+        let native = self.read_screen_native().await.ok().flatten();
         let again = {
             let mut st = self.st.borrow_mut();
             st.screen_read = None;
             std::mem::take(&mut st.screen_again) && !st.stopped
         };
-        done.resolve(());
+        done.resolve(native.clone());
         self.next_screen();
         if again { self.screen_changed(); }
+        native
     }
 
+    #[cfg(test)]
     async fn read_screen(&self) -> HubResult<()> {
+        self.read_screen_native().await.map(|_| ())
+    }
+
+    async fn read_screen_native(&self) -> HubResult<Option<ScreenState>> {
         let gen = self.st.borrow().generation;
         let host = self.host()?;
         let caps = capture_panes(&host, std::slice::from_ref(&self.pane_id)).await?;
-        if self.stale(gen) { return Ok(()); }
+        if self.stale(gen) { return Ok(None); }
         let lines = caps.get(&self.pane_id);
         let pane = registry().find_pane(&self.host_id, &self.pane_id).map(|f| f.pane);
         let (Some(lines), Some(pane), true) = (lines, &pane, pane.as_ref().is_some_and(|p| p.agent.is_some())) else {
             let msg = {
                 let mut st = self.st.borrow_mut();
                 if st.screen_json == "none" {
-                    return Ok(());
+                    return Ok(None);
                 }
                 st.screen_json = "none".into();
                 st.screen = blank_screen();
                 ServerMsg::ChatScreen { key: self.key.clone(), screen: Box::new(st.screen.clone()) }
             };
             self.broadcast(&msg);
-            return Ok(());
+            return Ok(None);
         };
         let agent = pane.agent.clone().expect("an agent");
         let width = (*pane.width >= 0.0 && pane.width.is_finite()).then_some(*pane.width as u32);
         if agent.kind == AgentKind::Codex && crate::agents::codex::codex_side_thread(lines)
             .is_some_and(|id| agent.session_id.as_deref() != Some(&id)) {
             registry().refresh(&self.host_id, 0);
-            return Ok(()); // never preview a new side reply in the parent's history
+            return Ok(None); // never preview a new side reply in the parent's history
         }
         let side = agent.transcript_path.as_deref().and_then(|p| p.strip_prefix("codex-side:"));
         if let Some(id) = side {
@@ -2950,10 +2963,11 @@ impl ChatWatcher {
                 }
             } else {
                 registry().refresh(&self.host_id, 0);
-                return Ok(());
+                return Ok(None);
             }
         }
         let mut screen = crate::hosts::registry::parse_host_screen(&self.host_id, lines, width, agent.kind);
+        let native = screen.clone();
         // The registry tracks Claude turns across spinner-free text output and missing hooks.
         // Chat must keep Stop/queue available for the same observed active turn.
         if agent.kind == AgentKind::Claude && agent.state == inyon_protocol::AgentState::Working
@@ -3002,7 +3016,7 @@ impl ChatWatcher {
                 } else { None };
                 let changed = {
                     let mut st = self.st.borrow_mut();
-                    if st.generation != gen { return Ok(()); }
+                    if st.generation != gen { return Ok(None); }
                     let next = if sid == st.info.session_id.as_deref() && (screen.working || st.screen.working || st.screen_live.is_some()) {
                         sid.zip(agent.started_at).zip(raw.as_deref()).and_then(|((id, started), raw)|
                             super::display_reply::preview(raw, id, started, &st.items, now_ms()))
@@ -3105,7 +3119,7 @@ impl ChatWatcher {
                         self.broadcast_draft(None);
                         super::branch::save_selection(&self.key, path, process, before.clone(), since);
                         watchers().reload(&self.host_id, &self.pane_id)?;
-                        return Ok(());
+                        return Ok(None);
                     }
                 } else if pending.is_some_and(|(_, _, at)| now_ms().saturating_sub(at) > 10_000) {
                     self.st.borrow_mut().claude_rewind = None;
@@ -3141,7 +3155,7 @@ impl ChatWatcher {
                 self.publish_info();
             }
         }
-        Ok(())
+        Ok((!self.stale(gen)).then_some(native))
     }
 
     /// Schedules the next screen read at the current pace.
