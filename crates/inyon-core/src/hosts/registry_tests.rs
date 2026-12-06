@@ -18,6 +18,23 @@ fn from<T: serde::de::DeserializeOwned>(v: Value) -> T {
 }
 
 #[test]
+fn overlapping_inventory_tasks_share_one_probe_and_schedule_one_followup() {
+    run(|| async {
+        let me = registry();
+        let rt = runtime("single-probe", one_pane("single-probe", "idle", None));
+        me.insert_runtime("single-probe", rt.clone());
+        let fake = Fake::install(|_, _, _| ok(""));
+        futures_util::future::join(me.poll(rt.clone()), me.poll(rt.clone())).await;
+        assert_eq!(fake.cmds().iter().filter(|c| c.contains("@@HOST")).count(), 1,
+            "a fired timer and an explicit refresh must not run two inventories");
+        assert_eq!(rt.borrow().completed_polls, 1);
+        assert!(rt.borrow().timer.as_ref().is_some_and(Timer::pending));
+        rt.borrow_mut().stopped = true;
+        crate::platform::rt::clear(&mut rt.borrow_mut().timer);
+    });
+}
+
+#[test]
 fn targeted_claude_identity_supersedes_older_inventory_but_not_a_replaced_process() {
     run(|| async {
         let me = registry();

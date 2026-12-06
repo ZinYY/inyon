@@ -1013,7 +1013,13 @@ impl Registry {
 
     async fn poll(&self, rt: Rt) {
         let (stopped, host) = {
-            let r = rt.borrow();
+            let mut r = rt.borrow_mut();
+            // A timer can already have fired when refresh() cancels its handle.
+            // Coalesce that task too, rather than starting overlapping inventories.
+            if r.polling {
+                r.poll_again = true;
+                return;
+            }
             (r.stopped, r.host.clone())
         };
         if stopped {
@@ -1094,7 +1100,12 @@ impl Registry {
         // timer. Read the coalesced final output before starting another scan.
         crate::platform::rt::clear(&mut rt.borrow_mut().dirty_timer);
         self.flush_dirty(&rt).await;
-        if rt.borrow().stopped { return; }
+        {
+            let r = rt.borrow();
+            // flush_dirty awaited a remote capture after releasing polling. A
+            // refresh may already own the next poll; never add a second timer.
+            if r.stopped || r.polling || r.timer.as_ref().is_some_and(Timer::pending) { return; }
+        }
         let t = Self::poll_later(&rt, next);
         rt.borrow_mut().timer = Some(t);
     }
