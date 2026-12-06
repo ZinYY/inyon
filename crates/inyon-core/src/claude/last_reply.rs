@@ -4,12 +4,8 @@ use std::rc::Rc;
 
 use inyon_protocol::{AgentKind, AssistantBlock, ChatItem, ServerMsg};
 
-use super::transcript::{new_meta, normalize};
-use super::transcript_tail::TranscriptReader;
 use super::watcher::{watchers, Sub, Subscriber};
-use crate::agents::codex::normalize_codex;
 use crate::clock::now_ms;
-use crate::hosts::host::{shq, ExecOptions};
 use crate::hosts::http_error::HubResult;
 use crate::hosts::registry::registry;
 use crate::js::JsStr;
@@ -106,26 +102,14 @@ impl Subscriber for Quiet {
     fn send(&self, _: &ServerMsg) {}
 }
 
-/// The latest page of a pane's conversation: from its open chat when there is one, else from the
-/// end of a Claude Code or Codex transcript, else by opening the chat for a moment (up to 6 s).
-/// Empty when nothing can be read.
+/// Share the chat's branch-aware incremental reader, including for API callers
+/// and notifications. A separate raw 256 KB tail per request both bypassed rewind
+/// selection and repeatedly transferred the same bytes across remote links.
 pub async fn recent_items(host_id: &str, pane_id: &str) -> HubResult<Vec<ChatItem>> {
     if let Some(w) = watchers().peek(host_id, pane_id).filter(|w| w.following()) {
         return Ok(w.items());
     }
-    let Some(agent) = registry().pane_agent(host_id, pane_id) else { return Ok(vec![]) };
-    if let Some(path) = agent.transcript_path.clone().filter(|p| p.ends_with(".jsonl") && matches!(agent.kind, AgentKind::Claude | AgentKind::Codex)) {
-        let out = registry().host(host_id)?.exec(&format!("tail -c 262144 {} 2>/dev/null", shq(&path)), ExecOptions::timeout(4000)).await?;
-        let mut meta = new_meta();
-        let mut reader = TranscriptReader::new(0);
-        let mut items = vec![];
-        // the first line is usually cut short; it doesn't parse and is skipped
-        for line in out.stdout.split('\n') {
-            let Some(e) = reader.line(line).and_then(|r| r.entry) else { continue };
-            items.extend(if agent.kind == AgentKind::Codex { normalize_codex(&e, &mut meta) } else { normalize(&e, &mut meta, false) });
-        }
-        return Ok(items);
-    }
+    if registry().pane_agent(host_id, pane_id).is_none() { return Ok(vec![]); }
     let w = watchers().get(host_id, pane_id);
     let s: Sub = Rc::new(Quiet);
     w.subscribe(s.clone());
