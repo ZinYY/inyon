@@ -704,6 +704,11 @@ async fn exec(running: Running, send: Sender, id: Value, m: Value) {
         return;
     }
     let cmd = text(&m, "cmd");
+    #[cfg(windows)]
+    if let Some(pid) = crate::claude_identity::requested_pid(&cmd) {
+        let stdout = tokio::task::spawn_blocking(move || crate::claude_identity::read(pid)).await.unwrap_or_default();
+        return send(json!({ "id": id, "type": "exit", "code": 0, "stdout": stdout, "stderr": "" }));
+    }
     let mut env = child_env();
     let mut snapshot = None;
     // the hub's process listing: answer it from Windows' own process table

@@ -1169,7 +1169,9 @@ fn claude_pid_records_disambiguate_simultaneous_sessions_in_one_project() {
 /// project-directory or startup --resume guess: either can refer to an old chat.
 pub async fn find_transcript(host: &Host, home: &str, proc: &TranscriptProc<'_>) -> HubResult<(Option<String>, MappedBy)> {
     let record = format!("{home}/.claude/sessions/{}.json", proc.pid);
-    let r = host.run(&format!("cat {} 2>/dev/null; if [ -r /proc/{}/stat ]; then printf '\\n@@PROCSTAT '; cat /proc/{}/stat; else printf '\\n@@PROCSTART '; for p in python3 python; do if \"$p\" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec \"$p\" -c {} {} start; fi; done; fi", shq(&record), proc.pid, proc.pid, shq(include_str!("../claude/process_environment.py")), proc.pid)).await?;
+    // Recent Windows nodes answer this read natively, avoiding several interpreter
+    // launches per pane. Older nodes and SSH hosts run the unchanged shell fallback.
+    let r = host.run(&format!("# inyon:claude-identity-v1 {}\ncat {} 2>/dev/null; if [ -r /proc/{}/stat ]; then printf '\\n@@PROCSTAT '; cat /proc/{}/stat; else printf '\\n@@PROCSTART '; for p in python3 python; do if \"$p\" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec \"$p\" -c {} {} start; fi; done; fi", proc.pid, shq(&record), proc.pid, proc.pid, shq(include_str!("../claude/process_environment.py")), proc.pid)).await?;
     Ok((process_transcript(&r.stdout, home, proc), MappedBy::Process))
 }
 
