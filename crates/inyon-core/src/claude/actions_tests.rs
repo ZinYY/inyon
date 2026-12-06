@@ -29,7 +29,9 @@ fn clearing_observes_the_new_identity_without_waiting_for_the_inventory_queue() 
         Fake::install(move |_, cmd, _| {
             if !cmd.contains("@@CAP") { return ok(""); }
             let n = seen.get(); seen.set(n + 1);
-            let draft = if n == 1 { "still redrawing" } else { "" };
+            // Identity and screen are now read concurrently, including before
+            // the switch. Interrupt the stable pair after the new ID appears.
+            let draft = if n == 3 { "still redrawing" } else { "" };
             ok(&format!("@@CAP %9\n● Done.\n{}\n❯ {draft}\n{}\n  ⏵⏵ bypass permissions on\n", "─".repeat(100), "─".repeat(100)))
         });
         pane("clear-identity", json!([{ "id":"%9", "width":100,
