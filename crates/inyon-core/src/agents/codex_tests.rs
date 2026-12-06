@@ -1057,6 +1057,36 @@ fn native_footer_identity_survives_wrapped_and_multiline_drafts() {
 }
 
 #[test]
+fn bordered_codex_composer_keeps_the_native_thread_and_excludes_its_rule_from_input() {
+    use crate::claude::screen::{parse_screen, parse_psmux_screen};
+    use inyon_protocol::AgentKind;
+    let id = "00000000-0000-4000-8000-000000000001".to_owned();
+    let old = "00000000-0000-4000-8000-000000000002".to_owned();
+    let rule = "─".repeat(103);
+    let mut lines = vec!["An earlier San Diego answer.".into(), rule.clone(), "› Suggest a quiet San Diego walk.".into(), rule.clone(),
+        format!("  {id} · GPT-6.2-Astra high · weekly 23% left · ~\\work · San Diego"),
+        "  afternoon walks · Full Access".into(), "  ← for agents · ? for shortcuts".into()];
+    assert_eq!(codex_footer_thread(&lines, &[old.clone(), id.clone()]), Some(id.clone()));
+    assert_eq!(codex_footer_thread(&lines, std::slice::from_ref(&old)), None);
+    for state in [parse_screen(&lines, Some(103), AgentKind::Codex), parse_psmux_screen(&lines, Some(103), AgentKind::Codex)] {
+        assert_eq!(state.input_visible, Some(true));
+        assert_eq!(state.draft.as_deref(), Some("Suggest a quiet San Diego walk."));
+        assert_eq!(state.model.as_deref(), Some("GPT-6.2-Astra"));
+    }
+    // A pasted rule and UUID are content; only the live native footer identifies
+    // the conversation. Keep draft whitespace/lines while removing the UI rule.
+    lines.splice(3..3, [format!("  {old} · GPT-6.2-Astra high"), "  ──────────".into(), "  Please keep this quoted text.".into()]);
+    assert_eq!(codex_footer_thread(&lines, &[old, id.clone()]), Some(id));
+    let state = parse_screen(&lines, Some(103), AgentKind::Codex);
+    assert!(state.draft.unwrap().contains("──────────"));
+    lines.push("› A newer input box without a footer".into());
+    assert!(codex_footer_thread(&lines, &[]).is_none());
+    // A border alone cannot make an arbitrary model/ID row into an input box.
+    let no_prompt = vec!["An answer, not an input box.".into(), rule, "  GPT-6.2-Astra high".into()];
+    assert!(parse_screen(&no_prompt, Some(103), AgentKind::Codex).input_visible != Some(true));
+}
+
+#[test]
 fn numbered_drafts_keep_the_live_footer_thread_identity() {
     let id = "00000000-0000-0000-0000-000000000001".to_owned();
     let lines = vec!["› 1. 这个入口现在overview里没有，加一下，加到Macbook的overview里面".into(), "".into(),

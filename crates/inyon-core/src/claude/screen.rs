@@ -1376,6 +1376,14 @@ pub fn parse_psmux_screen(captured: &[String], pane_width: Option<u32>, agent: A
     parse_screen(captured, pane_width, agent)
 }
 
+fn codex_composer_end(lines: &[String], footer: usize) -> usize {
+    // Codex 0.174 frames the composer with full-width horizontal rules. Only
+    // the unindented rule immediately above its footer is UI; indented rules
+    // inside a pasted draft remain text.
+    let last = (0..footer).rev().find(|&i| !lines[i].is_blank());
+    last.filter(|&i| re!(r"^─{3,}$").is_match(lines[i].jtrim_end())).unwrap_or(footer)
+}
+
 /// The current input box and its footer in unstyled rows. Drafts can wrap over many rows or
 /// contain blank lines and quoted UUIDs. Locate the last native footer first, then walk back
 /// through the draft to its unindented prompt; never treat a draft continuation as the footer.
@@ -1389,7 +1397,7 @@ pub(crate) fn codex_composer_footer(lines: &[String]) -> Option<(usize, usize)> 
     if lines[footer + 1..end].iter().any(|line| re!(r"^[›»!](?: |$)").is_match(line)) {
         return None; // an older footer above a newer input box is transcript content
     }
-    for i in (0..footer).rev() {
+    for i in (0..codex_composer_end(lines, footer)).rev() {
         let line = lines[i].jtrim_end();
         if re!(r"^[›»!](?: |$)").is_match(line) {
             if CX_OPTION!().is_match(line) && lines[footer + 1..end].iter().any(|hint| CX_NAV!().is_match(hint)) {
@@ -1442,7 +1450,7 @@ fn parse_codex(raw: &[String], ghost: &[bool], pane_width: Option<u32>, captured
     if re!(r"(?:^| )Plan mode(?: \((?:⇧|shift\+)tab to cycle\))?$").is_match(&footer) {
         state.mode = Some("plan".into());
     }
-    let mut rows: Vec<String> = lines[bx..foot_at].to_vec();
+    let mut rows: Vec<String> = lines[bx..codex_composer_end(&lines, foot_at)].to_vec();
     while rows.len() > 1 && rows.last().is_some_and(|l| l.is_empty()) {
         rows.pop();
     }
