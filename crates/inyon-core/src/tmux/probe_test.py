@@ -9,6 +9,21 @@ import unittest
 
 
 class ProbeTest(unittest.TestCase):
+    def test_job_control_snapshot_is_bounded_to_pane_trees(self):
+        source = Path(__file__).with_name('tmux.rs').read_text()
+        section = source.split('echo "@@PSJOBS"', 1)[1].split('echo "@@CODEX"', 1)[0]
+        rows = '30 10 30 30 Sl+\n20 10 20 30 Tl\n10 1 10 30 Ss\n99 1 99 99 Sl+\n'
+        for os_name in ['Linux', 'Darwin', 'Windows_NT']:
+            script = f'''inyon_roots=10
+uname() {{ echo {os_name}; }}
+ps() {{ cat <<'ROWS'
+{rows}ROWS
+}}
+{section}'''
+            result = subprocess.run(['/bin/sh', '-c', script], capture_output=True, text=True, check=True)
+            expected = ['30 30 30 Sl+', '20 20 30 Tl', '10 10 30 Ss'] if os_name != 'Windows_NT' else []
+            self.assertEqual(result.stdout.splitlines(), expected)
+
     def test_only_live_status_is_read_and_one_pane_inventory_is_used(self):
         source = Path(__file__).with_name('tmux.rs').read_text()
         probe = re.search(r'pub const PROBE: &str = r#"(.*?)"#;', source, re.S).group(1)

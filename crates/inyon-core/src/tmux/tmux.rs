@@ -377,16 +377,29 @@ pub fn parse_probe(stdout: &str, stderr: &str, code: i32, latency_ms: f64) -> Re
         procs.insert(p.pid as i64, p);
     }
     let cwds = proc_cwds(section("CWD"));
+    // A shell can keep suspended/ background agents beside its current job.
+    // PID order is not terminal ownership: use the pane's foreground group,
+    // and never descend through a stopped process. Older/Windows probes without
+    // job-control metadata keep their existing process-tree discovery.
+    let jobs: HashMap<i64, (i64, i64, bool)> = section("PSJOBS").iter().filter_map(|line| {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        if parts.len() != 4 { return None; }
+        Some((parts[0].parse().ok()?, (parts[1].parse().ok()?, parts[2].parse().ok()?,
+            parts[3].chars().any(|s| matches!(s, 'T' | 't' | 'Z' | 'X' | 'x')))))
+    }).collect();
     let find_agent = |root: i64| -> Option<(&Proc, AgentKind, Option<String>)> {
+        let foreground = jobs.get(&root).map(|j| j.1).filter(|group| *group > 0);
+        let eligible = |pid: i64| jobs.get(&pid).is_none_or(|j| !j.2 && foreground.is_none_or(|group| j.0 == group));
         let mut queue = VecDeque::from([(root, 0)]);
         while let Some((pid, depth)) = queue.pop_front() {
-            let p = procs.get(&pid);
+            if jobs.get(&pid).is_some_and(|j| j.2) { continue; }
+            let p = procs.get(&pid).filter(|_| eligible(pid));
             if let Some(p) = p {
                 // yours first: `claude --dangerously-skip-permissions` saved as "claude-yolo" is that
                 if let Some(c) = crate::agents::custom::detect(&p.comm, &p.args) {
                     // a saved wrapper script stands for the agent it starts, whose process holds the
                     // session (pid, folder, resume flag); the wrapper itself is the fallback
-                    let started = children.get(&pid).into_iter().flatten().filter_map(|c| procs.get(c)).find_map(|cp| detect_agent(&cp.comm, &cp.args).map(|k| (cp, k)));
+                    let started = children.get(&pid).into_iter().flatten().filter(|c| eligible(**c)).filter_map(|c| procs.get(c)).find_map(|cp| detect_agent(&cp.comm, &cp.args).map(|k| (cp, k)));
                     return Some(match started {
                         Some((cp, kind)) => (cp, kind, Some(c.name)),
                         None => (p, c.like, Some(c.name)),
@@ -396,7 +409,7 @@ pub fn parse_probe(stdout: &str, stderr: &str, code: i32, latency_ms: f64) -> Re
                     // npm's Codex launcher is a Node shim. Its native child owns
                     // the thread locks; the shim's PID cannot identify a chat.
                     if kind == AgentKind::Codex && matches!(p.comm.as_str(), "node" | "node.exe" | "bun" | "bun.exe") {
-                        if let Some(native) = children.get(&pid).into_iter().flatten().filter_map(|c| procs.get(c))
+                        if let Some(native) = children.get(&pid).into_iter().flatten().filter(|c| eligible(**c)).filter_map(|c| procs.get(c))
                             .find(|cp| {
                                 // macOS ps truncates comm to 15 characters even when args
                                 // contains the complete executable path.
@@ -883,6 +896,21 @@ for p in $(pgrep -f 'claude|codex|opencode|gemini|command-?code|agy' 2>/dev/null
   c=$(readlink /proc/$p/cwd 2>/dev/null) || c=$(lsof -nP -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
   echo "$p $c"
 done
+echo "@@PSJOBS"
+# Job-control evidence is additive: unsupported ps implementations keep the
+# existing probe format. Send only pane trees, not a second full process list.
+case "$(uname -s)" in Linux|Darwin)
+  ps -e -o pid=,ppid=,pgid=,tpgid=,stat= 2>/dev/null | awk -v roots="$inyon_roots" '
+    BEGIN { n=split(roots, ids, /[[:space:]]+/); for(i=1;i<=n;i++) if(ids[i] ~ /^[0-9]+$/) keep[ids[i]]=1 }
+    NF == 5 { order[++count]=$1; parent[$1]=$2; row[$1]=$1 " " $3 " " $4 " " $5 }
+    END { for(i=1;i<=count;i++) { pid=order[i]; ancestor=pid;
+      for(depth=0;depth<=5;depth++) {
+        if(ancestor in keep) { print row[pid]; break }
+        if(!(ancestor in parent) || parent[ancestor]==ancestor) break
+        ancestor=parent[ancestor]
+      }
+    } }'
+;; esac
 echo "@@CODEX"
 # Codex 0.166's TUI holds the active thread's writer lock across fork/rewind/resume.
 # Windows supplies the same mapping using Restart Manager's read-only owner query.
@@ -1346,6 +1374,39 @@ mod tests {
     #[test]
     fn truncated_probe_with_end_marker_in_process_arguments_is_rejected() {
         assert!(parse_probe("@@HOST mac\n@@PS\n123 sh echo \"@@END\"\n", "syntax error", 2, 0.0).is_err());
+    }
+
+    #[test]
+    fn foreground_agent_owns_the_conversation_and_its_quota() {
+        let pane = ["$1", "test", "0", "@1", "0", "test", "1", "0", "%1", "0", "1", "10", "agy", "/tmp/test", "", "120", "40", "0"].join("\u{1f}");
+        let old = "00000000-0000-4000-8000-000000000001";
+        let current = "00000000-0000-4000-8000-000000000002";
+        let probe = |jobs: &str| format!(
+            "@@NOW 2000\n@@TMUX\n{pane}\n@@PS\n10 1 100 zsh zsh\n20 10 90 agy agy\n30 10 20 agy agy\n@@PSJOBS\n{jobs}\n@@AGY\n7 20 /tmp/presence/{old}.lock\n8 30 /tmp/presence/{current}.lock\n@@AGYSTATUS\n1 1999 {{\"conversation_id\":\"{current}\",\"model\":{{\"id\":\"gemini-test\"}},\"quota\":{{\"gemini-5h\":{{\"remaining_fraction\":0.75}}}}}}\n@@END\n"
+        );
+        // The old job can be stopped or still running in the background; neither
+        // owns the terminal. Process order must not choose its older transcript.
+        for old_state in ["Tl", "Sl", "Z"] {
+            let parsed = parse_probe(&probe(&format!("10 10 30 Ss\n20 20 30 {old_state}\n30 30 30 Sl+")), "", 0, 0.0).unwrap();
+            let proc = &parsed.agent_procs["%1"];
+            assert_eq!(proc.pid, 30.0);
+            let id = &parsed.agy_conversations[&(proc.pid as i64)];
+            assert_eq!(id, current);
+            let status = crate::agents::antigravity::agy_status(&parsed.agy_status, Some(true), "%1", proc.started_at, Some(id)).unwrap();
+            assert_eq!(status.status.five_hour.unwrap().pct.0, 25.0);
+            assert!(crate::agents::antigravity::agy_status(&parsed.agy_status, Some(true), "%1", proc.started_at, Some(old)).is_none(), "a different conversation's quota remains rejected");
+        }
+        // Returning to the shell, or suspending the only jobs, is not a live chat.
+        for jobs in ["10 10 10 Ss+\n20 20 10 Tl\n30 30 10 Sl", "10 10 30 Ss\n20 20 30 Tl\n30 30 30 Tl"] {
+            assert!(parse_probe(&probe(jobs), "", 0, 0.0).unwrap().agent_procs.is_empty());
+        }
+        // Unsupported platforms/old nodes preserve the existing discovery path.
+        assert_eq!(parse_probe(&probe(""), "", 0, 0.0).unwrap().agent_procs["%1"].pid, 20.0);
+        // Foreground wrappers still lead to the native Codex process.
+        let wrapped = probe("10 10 20 Ss\n20 20 20 Sl+\n30 20 20 Sl+")
+            .replace("20 10 90 agy agy", "20 10 90 node node /usr/lib/node_modules/@openai/codex/bin/codex.js")
+            .replace("30 10 20 agy agy", "30 20 20 codex codex");
+        assert_eq!(parse_probe(&wrapped, "", 0, 0.0).unwrap().agent_procs["%1"].pid, 30.0);
     }
 
     #[cfg(unix)]
