@@ -243,7 +243,9 @@ async fn wait_for_clear(host: &str, pane: &str, kind: AgentKind, pid: u32, befor
     let mut stable = 0;
     let mut identity = None;
     while now_ms() < deadline {
-        registry().refresh_one(host, 6000).await;
+        // Once the new identity and empty input have been observed, confirm
+        // stability with another fresh screen, not another whole-machine scan.
+        if stable == 0 { registry().refresh_one(host, 6000).await; }
         let Some(agent) = registry().find_pane(host, pane).and_then(|f| f.pane.agent) else {
             stable = 0;
             sleep(500).await;
@@ -655,12 +657,16 @@ impl Typing<'_> {
             }
         }
         let name = name_of(self.kind);
-        if self.checked_input && !self.arrived(&current_screen(host_id, pane_id).await?, typed) {
+        let mut verified = if self.checked_input { Some(current_screen(host_id, pane_id).await?) } else { None };
+        if verified.as_ref().is_some_and(|s| !self.arrived(s, typed)) {
             return Err(http(409, format!("Could not confirm the message reached {name}. Your message is available to copy or retry.")));
         }
         let slash = text.jtrim_start().starts_with('/');
         for _attempt in 0..3 {
-            let before_submit = if self.checked_input { Some(current_screen(host_id, pane_id).await?) } else { None };
+            // No keys or waits intervene after verification. Reuse that fresh
+            // frame for the first Enter; retries still capture a new frame.
+            let before_submit = if !self.checked_input { None } else if let Some(s) = verified.take() { Some(s) }
+                else { Some(current_screen(host_id, pane_id).await?) };
             if let Some(b) = &before_submit {
                 if b.prompt.is_some() || !(nonempty(&b.model) || b.input_visible == Some(true)) || !self.arrived(b, typed) {
                     return Err(http(409, format!("{name} input changed before sending. Open the terminal to check before retrying.")));
