@@ -846,7 +846,7 @@ echo "@@BINS"
 for b in claude codex opencode copilot gemini agy cursor-agent grok pi amp goose hermes kimi kiro-cli kiro-cli-chat qwen qodercli qoder codebuddy devin; do command -v "$b" >/dev/null 2>&1 && echo "$b"; done
 if command -v tmux >/dev/null 2>&1; then
   echo "@@TMUX"
-  tmux list-panes -a -F '#{session_id}#{session_name}#{session_attached}#{window_id}#{window_index}#{window_name}#{window_active}#{window_activity}#{pane_id}#{pane_index}#{pane_active}#{pane_pid}#{pane_current_command}#{pane_current_path}#{pane_title}#{pane_width}#{pane_height}#{pane_dead}#{window_width}#{window_height}' 2>/dev/null || echo "@@NOSERVER"
+  inyon_panes=$(tmux list-panes -a -F '#{session_id}#{session_name}#{session_attached}#{window_id}#{window_index}#{window_name}#{window_active}#{window_activity}#{pane_id}#{pane_index}#{pane_active}#{pane_pid}#{pane_current_command}#{pane_current_path}#{pane_title}#{pane_width}#{pane_height}#{pane_dead}#{window_width}#{window_height}' 2>/dev/null) && printf '%s\n' "$inyon_panes" || echo "@@NOSERVER"
 else
   echo "@@NOTMUX"
 fi
@@ -856,7 +856,7 @@ echo "@@PS"
 # Only pane descendants need command lines. Unrelated processes (including this
 # large SSH probe command and desktop apps) need only a PID for liveness checks.
 # Keep five generations: find_agent searches four, then checks a wrapper child.
-inyon_roots=$(tmux list-panes -a -F '#{pane_pid}' 2>/dev/null | tr '\n' ' ')
+inyon_roots=$(printf '%s\n' "$inyon_panes" | awk -F '\037' '{print $12}' | tr '\n' ' ')
 # etimes (seconds) is Linux procps; elsewhere (macOS, BusyBox) etime is [[dd-]hh:]mm:ss
 { ps -e -o pid=,ppid=,etimes=,comm=,args= 2>/dev/null || ps -A -o pid=,ppid=,etime=,comm=,args= 2>/dev/null | awk '{
   n = split($3, t, /[-:]/); d = 0; h = 0
@@ -930,10 +930,9 @@ if [ -n "$agy_ids" ] && command -v sqlite3 >/dev/null 2>&1; then
 fi
 echo "@@AGYSTATUS"
 # status files of panes that closed over an hour ago only pile up
-live=" $(tmux list-panes -a -F '#{pane_id}' 2>/dev/null | tr -d '%' | tr '
-' ' ') "
+live=" $(printf '%s\n' "$inyon_panes" | awk -F '\037' '{print $9}' | tr -d '%' | tr '\n' ' ') "
 for f in $(find "$HOME/.inyon/status" "$HOME/.inyon/panes" "$HOME/.inyon/agy-status" -maxdepth 1 -type f -mmin +60 2>/dev/null); do
-  n=$(basename "$f"); n=${n%.*}
+  n=${f##*/}; n=${n%.*}
   case "$n" in ''|*[!0-9.]*) continue;; esac
   case "$live" in *" $n "*) ;; *) rm -f "$f";; esac
 done
@@ -990,9 +989,13 @@ echo "@@STATUS"
 # pane, mtime, account when written, account now, payload
 for f in "$t"/status/*.json; do
   [ -f "$f" ] || continue
+  n=${f##*/}; n=${n%.json}
+  # Closed panes cannot contribute live status. Avoid stat/account pipelines
+  # for their retained files, especially costly process launches on Windows.
+  case "$live" in *" $n "*) ;; *) continue;; esac
   w=-; c=-
   if [ -f "${f%.json}.acct" ]; then read -r w cfg < "${f%.json}.acct"; c=$(a() { v=$(tr -d '\n\r' < "$1" 2>/dev/null | grep -o '"oauthAccount": *{[^}]*' | grep -o '"accountUuid": *"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'); echo "${v:--}"; }; a "$cfg"); fi
-  echo "$(basename "$f" .json) $(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f") ${w:--} ${c:--} $(cat "$f")"
+  echo "$n $(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f") ${w:--} ${c:--} $(cat "$f")"
 done 2>/dev/null
 echo "@@END"
 "#;
