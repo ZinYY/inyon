@@ -2313,7 +2313,9 @@ impl ChatWatcher {
             }
             let Some(reader) = st.reader.as_mut() else { return };
             let Some(r) = reader.line(line) else { return };
-            let at = reader.offset - r.bytes;
+            // An incomplete/invalid first line is held until another follows.
+            // Its bytes are received but not yet part of the committed offset.
+            let at = reader.received() - r.bytes;
             st.retries = 0;
             (r, at, st.codex, st.agent)
         };
