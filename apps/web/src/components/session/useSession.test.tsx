@@ -113,3 +113,12 @@ test("missing effort stays unknown; only an explicit default uses the model cata
   // a model whose default isn't known stays unknown
   expect(await effortOf({ model: 'Haiku 5.5' })).toBeUndefined()
 })
+
+test('Orchestrator catalog identity wins over the underlying model shown in its footer', () => {
+  const def = { ...AGENTS.antigravity, models: [
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high', 'xhigh'] },
+    { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', efforts: [] },
+  ] }
+  expect(currentModelId(def, { modelId: 'Orchestrator (Neon)', model: 'Orchestrator · Gemini 4 Neon', effort: 'xhigh', updatedAt: 1 })).toBe('gemini-pro-orchestrator-neon')
+  expect(currentModelId(def, { modelId: 'gemini-4-neon', model: 'Gemini 4 Neon', updatedAt: 1 })).toBe('gemini-4-neon')
+})

@@ -181,6 +181,12 @@ export function openCodeStatus(record?: AgentStatus, live?: AgentStatus): AgentS
 export function currentModelId(def: (typeof AGENTS)[AgentKind] | undefined, status?: AgentStatus, model?: string) {
   if (!def) return undefined
   if (status?.modelId && def.models.some((m) => m.id === status.modelId)) return status.modelId
+  // agy can put the exact catalog label (e.g. Orchestrator (Neon)) in modelId.
+  // Prefer that unambiguous identity to the footer's underlying Gemini model name.
+  if (status?.modelId) {
+    const aliases = def.models.filter((m) => m.label.toLowerCase() === status.modelId!.toLowerCase())
+    if (aliases.length === 1) return aliases[0]!.id
+  }
   const label = (status?.model ?? model ?? '').toLowerCase()
   const exact = label && def.models.find((m) => m.label.toLowerCase() === label || m.label.split(' · ').pop()!.toLowerCase() === label)
   if (exact) return exact.id
