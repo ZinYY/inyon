@@ -2142,6 +2142,17 @@ impl Registry {
         for s in &state.sessions {
             for w in &s.windows {
                 for p in &w.panes {
+                    if before.get(p.id.as_str()).and_then(|b| b.agent.as_ref()).zip(p.agent.as_ref()).is_some_and(|(old, new)|
+                        (old.kind == AgentKind::Antigravity || new.kind == AgentKind::Antigravity)
+                            && (old.kind != new.kind || old.pid != new.pid || old.session_id != new.session_id))
+                    {
+                        // /resume changes which conversation this pane displays. The old
+                        // conversation working and the newly displayed one idle is not a finish.
+                        if let Some(timer) = self.done_timers.borrow_mut().remove(&turn_key(&host_id, &p.id)) {
+                            timer.clear();
+                        }
+                        continue;
+                    }
                     let mut was = before.get(p.id.as_str()).and_then(|b| b.agent.as_ref()).map(|a| a.state);
                     let last = seen.as_ref().and_then(|m| m.get(&p.id));
                     if let (Some(AgentState::Unknown), Some((kind, st))) = (was, last) {
@@ -2211,6 +2222,12 @@ impl Registry {
                             self.done_timers.borrow_mut().insert(key, timer);
                         }
                     } else if now == AgentState::Waiting {
+                        // AGY's /resume, /rewind and /model navigation lists are opened by
+                        // the user. Keep them interactive, but don't send an approval alert.
+                        let navigation = kind == Some(AgentKind::Antigravity) && rt.borrow().screens.get(&p.id)
+                            .and_then(|s| s.prompt.as_ref()).is_some_and(|p|
+                                p.navigate == Some(true) && p.footer.as_deref().is_some_and(|f| f.starts_with("Keyboard:")));
+                        if navigation { continue; }
                         let body = p.agent.as_ref().and_then(|a| a.waiting_for.clone()).unwrap_or_else(|| format!("{agent_name} needs your input"));
                         self.emit(RegistryEvent::Notify { host: host_id.clone(), pane: p.id.clone(), kind: NotifyKind::Waiting, title, body, agent: kind });
                     } else if was == AgentState::Working && now == AgentState::Idle && !background {
@@ -2462,6 +2479,13 @@ fn apply_screen(p: &mut PaneInfo, mut sc: ScreenState, host: &Host, lines: &[Str
     let host_id = host.id();
     let Some(info) = p.agent.as_mut() else { return };
     let same_proc = was.is_some_and(|w| w.pid == info.pid);
+    if info.kind == AgentKind::Antigravity && was.is_some_and(|w|
+        w.kind != info.kind || w.pid != info.pid || w.session_id != info.session_id)
+    {
+        // The latch is indexed by pane. Don't carry a previous conversation's
+        // hidden working state through an AGY /resume in the same process.
+        TURNS.with(|t| t.borrow_mut().forget(&turn_key(&host_id, &p.id)));
+    }
     // a prompt covers the footer that names the mode, so the last one seen stands until it's back
     let kept = if sc.prompt.is_some() && same_proc { was.and_then(|w| w.mode.clone()) } else { None };
     if is_driving(&host_id, &p.id) {

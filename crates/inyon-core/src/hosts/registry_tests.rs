@@ -664,6 +664,64 @@ fn antigravity_foreign_invocations_do_not_toggle_idle_or_repeat_completion() {
     });
 }
 
+#[test]
+fn antigravity_resume_drops_the_previous_turn_without_a_completion_alert() {
+    run(|| async {
+        const ID: &str = "agy-resume-notifications";
+        let mut prev = one_pane(ID, "working", None);
+        let a = prev.sessions[0].windows[0].panes[0].agent.as_mut().unwrap();
+        a.kind = AgentKind::Antigravity;
+        a.session_id = Some("old".into());
+        let rt = runtime(ID, prev.clone());
+        let host = rt.borrow().host.clone();
+        let (got, off) = notifications(ID);
+        let was = first_agent(&prev);
+        TURNS.with(|t| t.borrow_mut().start(&turn_key(ID, "%1"), now_ms()));
+        let mut pane = prev.sessions[0].windows[0].panes[0].clone();
+        pane.agent.as_mut().unwrap().session_id = Some("new".into());
+        let lines = screen_fixture("antigravity", "idle");
+        let screen = crate::claude::screen::parse_screen(&lines, Some(100), AgentKind::Antigravity);
+        apply_screen(&mut pane, screen, &host, &lines, None, Some(&was), None);
+        assert_eq!(pane.agent.as_ref().unwrap().state, AgentState::Idle, "no previous conversation's working latch");
+        rt.borrow_mut().state.sessions[0].windows[0].panes[0] = pane;
+        registry().diff_notify(&rt, &prev);
+        assert!(got.borrow().is_empty(), "switching to a completed history is not a new completion");
+        // A real turn in the selected conversation must still report its completion.
+        let mut working = rt.borrow().state.clone();
+        working.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().state = AgentState::Working;
+        registry().diff_notify(&rt, &working);
+        assert_eq!(*got.borrow(), ["done"]);
+        off();
+    });
+}
+
+#[test]
+fn antigravity_navigation_is_not_an_approval_notification() {
+    run(|| async {
+        let b = ModeBox::new();
+        let (got, off) = notifications(MODE_ID);
+        for name in ["idle", "resume", "idle", "model-menu", "idle", "rewind", "idle", "approval"] {
+            b.draw(&screen_fixture("antigravity", name).join("\n"));
+            let mut probe = mode_probe(now_ms() as f64 / 1000.0);
+            probe.home = "/home/test".into();
+            probe.agent_procs.get_mut("%9").unwrap().kind = AgentKind::Antigravity;
+            probe.agy_conversations.insert(7, "current".into());
+            let pr = Rc::new(RefCell::new(probe));
+            let prev = b.rt.borrow().state.clone();
+            b.rt.borrow_mut().probe = Some(pr.clone());
+            registry().annotate_agents(&b.rt, &pr).await.unwrap();
+            b.rt.borrow_mut().state.sessions = pr.borrow().sessions.clone();
+            registry().diff_notify(&b.rt, &prev);
+            if name != "idle" {
+                assert_eq!(first_agent(&b.rt.borrow().state).state, AgentState::Waiting, "{name} remains interactive");
+            }
+            assert_eq!(got.borrow().len(), usize::from(name == "approval"), "{name}");
+        }
+        assert_eq!(*got.borrow(), ["waiting"]);
+        off();
+    });
+}
+
 /// One Claude pane on a machine whose screen is whatever the test last drew.
 struct ModeBox {
     screen: Rc<RefCell<String>>,
