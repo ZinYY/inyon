@@ -455,11 +455,15 @@ pub fn agy_status(statuses: &IndexMap<String, AgyStatusPane>, integration: Optio
     let cw = d.at("context_window");
     let display = d.at("model").at("display_name").str();
     let model_id = d.at("model").at("id").str();
-    // Claude and GPT models draw on the "3p" quota; Gemini models on their own
-    // Missing model labels must not silently select another model family's quota.
+    // Claude and GPT models draw on the "3p" quota; Gemini models on their own.
+    // agy 1.5.23 sometimes reports the catalog label in BOTH model fields. These
+    // labels correspond to gemini-pro-orchestrator{,-neon,-argon} in `agy models`.
+    // Keep the alias list explicit: an unknown/missing model must not borrow quota.
     let model = format!("{} {}", model_id.unwrap_or(""), display.unwrap_or(""));
+    let gemini_orchestrator = [model_id, display].into_iter().flatten()
+        .any(|name| re!(r"^Orchestrator\s*\((?:Neon|Carbon|Argon)\)$", "i").is_match(name.trim()));
     let group = if re!(r"claude|gpt", "i").is_match(&model) { Some("3p") }
-        else if re!(r"gemini", "i").is_match(&model) { Some("gemini") } else { None };
+        else if re!(r"gemini", "i").is_match(&model) || gemini_orchestrator { Some("gemini") } else { None };
     let size = cw.at("context_window_size").num().filter(|x| x.is_finite() && *x > 0.0);
     let used = cw.at("total_input_tokens").num().filter(|x| x.is_finite() && *x >= 0.0);
     let finite = |v: Option<&Value>| v.num().filter(|x| x.is_finite()).map(Num);

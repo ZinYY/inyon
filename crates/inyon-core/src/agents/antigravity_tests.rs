@@ -374,6 +374,33 @@ mod agy_status_tests {
         assert_eq!(st.status.seven_day, None);
     }
 
+    #[test]
+    fn orchestrator_catalog_labels_keep_their_gemini_quota() {
+        // Native 1.5.23 uses a display label even in `id`; all three catalog
+        // entries are Gemini. Distinct 3p numbers catch attribution to the wrong pool.
+        for model in [
+            json!({"id":"Orchestrator (Neon)", "display_name":"Orchestrator (Neon)"}),
+            json!({"id":"Orchestrator (Carbon)"}),
+            json!({"display_name":"Orchestrator (Argon)"}),
+            json!({"id":"gemini-pro-orchestrator-neon", "display_name":"Orchestrator (Neon)"}),
+        ] {
+            let mut data = payload(); data["model"] = model;
+            let st = agy_status(&panes(1000.0, data), Some(true), "%7", 990.0, Some("c1")).unwrap();
+            assert!((st.status.five_hour.unwrap().pct.0 - 25.0).abs() < 0.005);
+            assert!((st.status.seven_day.unwrap().pct.0 - 10.0).abs() < 0.005);
+            assert_eq!(st.status.context_used, Some(Num(15077.0)));
+        }
+        for model in ["", "Orchestrator", "Orchestrator (Unknown)", "unrelated Neon model"] {
+            let mut data = payload(); data["model"] = json!({"id":model,"display_name":model});
+            let st = agy_status(&panes(1000.0, data), Some(true), "%7", 990.0, Some("c1")).unwrap();
+            assert_eq!(st.status.five_hour, None);
+            assert_eq!(st.status.seven_day, None);
+        }
+        let mut data = payload(); data["model"] = json!({"id":"Orchestrator (Neon)"});
+        assert!(agy_status(&panes(1000.0, data.clone()), Some(true), "%7", 990.0, Some("other")).is_none());
+        assert!(agy_status(&panes(900.0, data), Some(true), "%7", 990.0, Some("c1")).is_none());
+    }
+
     /// ignores a payload from before the process started, or for another conversation
     #[test]
     fn ignores_a_payload_from_before_the_process_started_or_for_another_conversation() {
