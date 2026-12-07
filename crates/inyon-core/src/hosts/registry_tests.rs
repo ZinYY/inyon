@@ -1561,3 +1561,33 @@ fn codex_unanswered_async_question_keeps_overview_waiting_without_a_chat_subscri
         assert_eq!(pane.agent.as_ref().unwrap().waiting_for, None);
     });
 }
+
+#[test]
+fn notice_titles_use_tmux_names_instead_of_machine_or_conversation_titles() {
+    run(|| async {
+        const ID: &str = "notice-session-title";
+        let captured = Rc::new(RefCell::new(Vec::new()));
+        let output = captured.clone();
+        let off = registry().on(move |event| {
+            if let RegistryEvent::Notify { host, pane, title, .. } = event {
+                if host == ID { output.borrow_mut().push((pane.clone(), title.clone())); }
+            }
+        });
+        let mut working = one_pane(ID, "working", None);
+        working.sessions[0].name = "SanDiego_Paper".into();
+        let mut waiting = working.clone();
+        waiting.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().state = AgentState::Waiting;
+        registry().diff_notify(&runtime(ID, waiting), &working);
+        let mut idle = working.clone();
+        idle.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().state = AgentState::Idle;
+        registry().diff_notify(&runtime(ID, idle.clone()), &working);
+        idle.sessions[0].name = "Balboa_Park".into();
+        registry().diff_notify(&runtime(ID, idle), &working);
+        assert_eq!(*captured.borrow(), vec![
+            ("%1".into(), "SanDiego_Paper：待操作".into()),
+            ("%1".into(), "SanDiego_Paper：完成".into()),
+            ("%1".into(), "Balboa_Park：完成".into()),
+        ]);
+        off();
+    });
+}

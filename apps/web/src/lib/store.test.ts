@@ -323,12 +323,12 @@ describe('notify', () => {
     const posted: any[] = []
     ;(window as any).Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: { InyonDevice: { postNotification: async (o: any) => void posted.push(o) } } }
     history.pushState({}, '', '/m/mac/devin/park')
-    const message = { t: 'devin.notify' as const, host: 'mac', session: 'park', title: 'San Diego', body: 'Walk ready' }
+    const message = { t: 'devin.notify' as const, host: 'mac', session: 'park', title: 'Devin：完成', body: 'Walk ready' }
     try {
       emit(message)
       await Promise.resolve()
       expect(useStore.getState().toasts[0]).toMatchObject({ href: '/m/mac/devin/park', agent: 'devin' })
-      expect(posted).toEqual([{ title: 'San Diego', body: 'Walk ready', href: '/m/mac/devin/park', tag: 'devin:mac:park', kind: 'done' }])
+      expect(posted).toEqual([{ title: 'Devin：完成', body: 'Walk ready', href: '/m/mac/devin/park', tag: 'devin:mac:park', kind: 'done' }])
       useStore.getState().setSettings({ notifyDone: false })
       emit(message)
       expect(posted).toHaveLength(1)
@@ -336,9 +336,9 @@ describe('notify', () => {
   })
 
   test('agent events go in the activity list and toast with a link to the session', () => {
-    note('waiting')
+    note('waiting', 'SanDiego_Paper：待操作')
     expect(useStore.getState().activity[0]).toMatchObject({ host: 'box', pane: '%3', kind: 'waiting' })
-    expect(useStore.getState().toasts[0]).toMatchObject({ title: 'Claude needs you', tone: 'warn', href: '/m/box/p/3' })
+    expect(useStore.getState().toasts[0]).toMatchObject({ title: 'SanDiego_Paper：待操作', tone: 'warn', href: '/m/box/p/3' })
   })
 
   test('machine events toast but are not activity', () => {

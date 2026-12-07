@@ -79,7 +79,7 @@ pub(crate) fn start() {
                     w.rows=rows; w.online=available;
                     if changed { crate::clients::announce(&snapshot(&h,&w)); }
                     drop(w);
-                    for row in notices { crate::clients::announce(&ServerMsg::DevinNotify { host:h.clone(),session:row.id,title:row.title,body:row.body.unwrap_or_else(|| "Devin finished".into()) }); }
+                    for row in notices { crate::clients::announce(&completion_notice(&h, row)); }
                 }, true);
                 match stream {
                     Ok(stream) => {
@@ -95,10 +95,29 @@ pub(crate) fn start() {
     });
 }
 
+fn completion_notice(host: &str, row: DevinActivity) -> ServerMsg {
+    let body = match row.body.filter(|body| !body.is_empty()) {
+        Some(body) if row.title.is_empty() || row.title == body => body,
+        Some(body) => format!("{}\n{body}", row.title),
+        None if !row.title.is_empty() => row.title,
+        None => "Devin finished".into(),
+    };
+    ServerMsg::DevinNotify { host: host.into(), session: row.id, title: "Devin：完成".into(), body }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn row(id:&str,state:AgentState,token:Option<&str>) -> DevinActivity { DevinActivity { id:id.into(),title:"San Diego".into(),state,updated:3,pane:None,completion:token.map(str::to_owned),body:None } }
+    #[test]
+    fn completion_title_is_stable_and_conversation_details_and_route_are_preserved() {
+        let mut finished = row("park", AgentState::Idle, Some("a"));
+        finished.body = Some("Walk ready".into());
+        let ServerMsg::DevinNotify { host, session, title, body } = completion_notice("laptop", finished) else { panic!("expected completion") };
+        assert_eq!((host.as_str(), session.as_str()), ("laptop", "park"));
+        assert_eq!(title, "Devin：完成");
+        assert_eq!(body, "San Diego\nWalk ready");
+    }
     #[test]
     fn baseline_reconnect_and_handoff_do_not_repeat_finishes() {
         let mut c=Checkpoint::default();let a=row("park",AgentState::Idle,Some("a"));

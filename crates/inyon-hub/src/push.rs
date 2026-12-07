@@ -181,10 +181,11 @@ mod tests {
 
     #[test]
     fn native_devin_and_companion_notices_use_the_open_pages_tags_and_links() {
-        let devin = notice_payload(&ServerMsg::DevinNotify { host: "my mac".into(), session: "park".into(), title: "San Diego".into(), body: "Ready".into() }).unwrap();
+        let devin = notice_payload(&ServerMsg::DevinNotify { host: "my mac".into(), session: "park".into(), title: "Devin：完成".into(), body: "Ready".into() }).unwrap();
         assert_eq!(devin["tag"], "devin:my mac:park");
         assert_eq!(devin["href"], "/m/my%20mac/devin/park");
         assert_eq!(devin["kind"], "done");
+        assert_eq!(devin["title"], "Devin：完成");
         let companion = notice_payload(&ServerMsg::CompanionReply { id:"reply".into(),host:"mac".into(),pane:"%3".into(),text:"word ".repeat(80),error:None,at:1 }).unwrap();
         assert_eq!(companion["tag"], "mac:%3");
         assert_eq!(companion["title"], "Companion");
@@ -225,8 +226,8 @@ mod tests {
     fn a_sessions_notice_and_a_machines_share_the_open_apps_tags_and_links() {
         crate::test_util::core();
         assert_eq!(
-            payload_for("laptop", "%12", "waiting", "Fix login", "Allow Bash?"),
-            json!({ "title": "Fix login", "body": "Allow Bash?", "kind": "waiting", "tag": "laptop:%12", "href": "/m/laptop/p/12" })
+            payload_for("laptop", "%12", "waiting", "SanDiego_Paper：待操作", "Allow Bash?"),
+            json!({ "title": "SanDiego_Paper：待操作", "body": "Allow Bash?", "kind": "waiting", "tag": "laptop:%12", "href": "/m/laptop/p/12" })
         );
         let m = payload_for("my box", "", "offline", "my box is offline", "");
         assert_eq!((m["tag"].as_str(), m["href"].as_str()), (Some("machine:my box"), Some("/machines/my%20box")));

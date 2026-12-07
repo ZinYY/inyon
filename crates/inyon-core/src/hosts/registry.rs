@@ -2156,7 +2156,9 @@ impl Registry {
                     // until the pane is idle with nothing left in the background
                     let had_background = before.get(p.id.as_str()).and_then(|b| b.agent.as_ref()).and_then(|a| a.background.as_deref()).is_some_and(|b| !b.is_empty());
                     let background = p.agent.as_ref().and_then(|a| a.background.as_deref()).is_some_and(|b| !b.is_empty());
-                    let title = Some(pane_title(p)).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("{}:{}", s.name, w.index));
+                    // Freeze the tmux name in the event, including delayed/offline delivery.
+                    let name = if s.name.trim().is_empty() { &agent_name } else { &s.name };
+                    let title = format!("{name}：{}", if now == AgentState::Waiting { "待操作" } else { "完成" });
                     let key = turn_key(&host_id, &p.id);
                     // anything but a bare idle pane means the turn goes on: a finish on hold is off
                     if now != AgentState::Idle || background {
