@@ -177,6 +177,55 @@ test('a drawn formula without raw TeX retains fraction alignment', () => {
   expect(container.textContent).not.toContain('terminal-math')
 })
 
+test('same-line double-dollar equations render in display mode with their tags', async () => {
+  const { container } = render(<Markdown text={String.raw`For the San Diego route, $d=vt$:
+$$d=\frac{1}{2}at^2+vt. \tag{*}$$
+
+Then:
+$$t=\frac{d}{v}. \tag{**}$$`} />)
+  await waitFor(() => expect(container.querySelectorAll('.katex')).toHaveLength(3))
+  expect(container.querySelector('.katex-error')).toBeNull()
+  expect(container.querySelectorAll('.katex-display')).toHaveLength(2)
+  expect([...container.querySelectorAll('.tag')].map(n => n.textContent)).toEqual(['(*)', '(**)'])
+})
+
+test('display delimiters keep list, quote, table and inline-math structure', async () => {
+  const { container } = render(<Markdown text={String.raw`- Route: $$d=vt \tag{1}$$
+
+> $$v=d/t \tag{2}$$
+
+| Route | Time |
+| --- | --- |
+| Coast | $$t=d/v$$ |
+
+Inline $d=vt$ and \(v=d/t\).
+
+\[
+a=0 \tag{3}
+\]
+
+$$
+b=1 \tag{4}
+$$`} />)
+  await waitFor(() => expect(container.querySelectorAll('.katex')).toHaveLength(7))
+  expect(container.querySelector('.katex-error')).toBeNull()
+  expect(container.querySelectorAll('.katex-display')).toHaveLength(5)
+  for (const parent of ['li', 'blockquote', 'td']) expect(container.querySelector(`${parent} .katex-display`)).not.toBeNull()
+})
+
+test('streaming double-dollar math preserves its tag and leaves literal examples alone', async () => {
+  const literals = '`$$d=vt \\tag{*}$$`\n\n```text\n$$v=d/t$$\n```\n\n\\$\\$d=vt\\$\\$\n\n'
+  const { container, rerender } = render(<Markdown text={literals + '$$d=vt \\tag{*}'} />)
+  expect(container.querySelector('.katex-error') === null).toBe(true)
+  rerender(<Markdown text={literals + '$$d=vt \\tag{*}$$'} />)
+  await waitFor(() => expect(container.querySelectorAll('.katex-display')).toHaveLength(1))
+  expect(container.querySelector('.katex-error')).toBeNull()
+  expect(container.querySelector('.tag')?.textContent).toBe('(*)')
+  expect(container.querySelector('p code')?.textContent).toBe('$$d=vt \\tag{*}$$')
+  expect(container.querySelector('pre code')?.textContent).toBe('$$v=d/t$$\n')
+  expect(container.textContent).toContain('$$d=vt$$')
+})
+
 test('invalid and untrusted TeX remain contained without external images or executable links', async () => {
   const { container } = render(<Markdown text={String.raw`$\includegraphics{https://evil.example/leak}$
 

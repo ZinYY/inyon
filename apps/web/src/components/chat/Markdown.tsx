@@ -103,7 +103,7 @@ export const Markdown = memo(function Markdown({ text, className, sans }: { text
   return (
     <div className={clsx('prose-reply', !sans && font !== 'sans' && `reply-${font}`, className)}>
       {/* CJK punctuation beside prose must not turn **bold** back into literal markers. */}
-      <ReactMarkdown remarkPlugins={plugins && hasMath ? [remarkGfm, remarkCjkFriendly, remarkBreakTags, plugins.remark] : [remarkGfm, remarkCjkFriendly, remarkBreakTags]}
+      <ReactMarkdown remarkPlugins={plugins && hasMath ? [remarkGfm, remarkCjkFriendly, remarkBreakTags, plugins.remark, plugins.display] : [remarkGfm, remarkCjkFriendly, remarkBreakTags]}
         rehypePlugins={plugins && hasMath ? [[plugins.rehype, plugins.options]] : []} components={components}>
         {source}
       </ReactMarkdown>
