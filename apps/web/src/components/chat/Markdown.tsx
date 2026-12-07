@@ -5,6 +5,7 @@ import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
 import clsx from 'clsx'
 import { highlight, isLoaded, languageOf, loadLanguage } from './highlight.ts'
 import { mathDelimiters } from './mathDelimiters.ts'
+import { remarkBreakTags } from './remarkBreakTags.ts'
 
 type MathPlugins = typeof import('./math.ts')
 let math: MathPlugins | undefined
@@ -102,7 +103,7 @@ export const Markdown = memo(function Markdown({ text, className, sans }: { text
   return (
     <div className={clsx('prose-reply', !sans && font !== 'sans' && `reply-${font}`, className)}>
       {/* CJK punctuation beside prose must not turn **bold** back into literal markers. */}
-      <ReactMarkdown remarkPlugins={plugins && hasMath ? [remarkGfm, remarkCjkFriendly, plugins.remark] : [remarkGfm, remarkCjkFriendly]}
+      <ReactMarkdown remarkPlugins={plugins && hasMath ? [remarkGfm, remarkCjkFriendly, remarkBreakTags, plugins.remark] : [remarkGfm, remarkCjkFriendly, remarkBreakTags]}
         rehypePlugins={plugins && hasMath ? [[plugins.rehype, plugins.options]] : []} components={components}>
         {source}
       </ReactMarkdown>

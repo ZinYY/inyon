@@ -6,6 +6,38 @@ import { mathDelimiters } from './mathDelimiters.ts'
 
 const srcs = (text: string) => [...render(<Markdown text={text} />).container.querySelectorAll('img')].map((i) => i.getAttribute('src'))
 
+test('bare HTML breaks render inside table cells, lists and emphasis', () => {
+  const { container } = render(<Markdown text={'| Plan | Note |\n| --- | --- |\n| 1. San Diego walk<br>(Balboa Park) | **Morning<BR />Afternoon** |\n\n1. Coast<br/>Coffee'} />)
+  expect(container.querySelectorAll('td br')).toHaveLength(2)
+  expect(container.querySelectorAll('li br')).toHaveLength(1)
+  expect(container.querySelector('strong br')).not.toBeNull()
+  expect(container.querySelector('td')?.innerHTML).toBe('1. San Diego walk<br>\n(Balboa Park)')
+  expect(container.textContent).not.toMatch(/<br/i)
+})
+
+test('break tags preserve code, escaped literals and the HTML safety boundary', () => {
+  const { container } = render(<Markdown text={[
+    '`<br>`', '```text\n<br/>\n```', String.raw`\<br>`, '&lt;br&gt;',
+    'San Diego<br onclick="alert(1)">walk', '<img src="https://evil.example/leak">',
+    '<script>alert(1)</script>',
+  ].join('\n\n')} />)
+  expect(container.querySelectorAll('br, img, script, [onclick]')).toHaveLength(0)
+  expect(container.querySelector('p code')?.textContent).toBe('<br>')
+  expect(container.querySelector('pre code')?.textContent).toBe('<br/>\n')
+  expect(container.textContent).toContain('San Diego<br onclick="alert(1)">walk')
+})
+
+test('streaming completes a break once without losing surrounding math or table cells', async () => {
+  const prefix = '| Plan | Distance |\n| --- | --- |\n| San Diego'
+  const { container, rerender } = render(<Markdown text={prefix + '<br'} />)
+  expect(container.querySelector('br')).toBeNull()
+  rerender(<Markdown text={prefix + '<br>coast | $d=vt$ |'} />)
+  await waitFor(() => expect(container.querySelector('td .katex')).not.toBeNull())
+  expect(container.querySelectorAll('td br')).toHaveLength(1)
+  expect(container.querySelectorAll('td')).toHaveLength(2)
+  expect(container.querySelector('td')?.textContent).toBe('San Diego\ncoast')
+})
+
 test('bold punctuation next to CJK prose keeps its emphasis without inserting spaces', () => {
   for (const [source, bold] of [
     ['结论：**今天适合散步。**明天再看天气。', '今天适合散步。'],
