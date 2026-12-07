@@ -1591,3 +1591,24 @@ fn notice_titles_include_tmux_and_machine_names_instead_of_conversation_titles()
         off();
     });
 }
+
+#[test]
+fn orchestrator_footer_effort_augments_live_quota_without_dropping_it() {
+    run(|| async {
+        let rt = runtime("orchestrator-status", one_pane("orchestrator-status", "working", None));
+        let host = rt.borrow().host.clone();
+        let mut pane = rt.borrow().state.sessions[0].windows[0].panes[0].clone();
+        let agent = pane.agent.as_mut().unwrap();
+        agent.kind = AgentKind::Antigravity;
+        agent.status = Some(from(json!({"model":"Orchestrator (Neon)","modelId":"Orchestrator (Neon)","updatedAt":1000,"fiveHour":{"pct":25},"sevenDay":{"pct":10},"contextUsed":15000,"contextSize":1000000})));
+        let lines = ["San Diego walk ready.", "────────────────────", ">", "────────────────────", "? for shortcuts    auto · Orchestrator · Gemini 4 Neon · xhigh"].map(str::to_owned);
+        let screen = crate::claude::screen::parse_screen(&lines, Some(200), AgentKind::Antigravity);
+        apply_screen(&mut pane, screen, &host, &lines, None, None, None);
+        let status = pane.agent.unwrap().status.unwrap();
+        assert_eq!(status.effort.as_deref(), Some("xhigh"));
+        assert_eq!(status.model.as_deref(), Some("Orchestrator · Gemini 4 Neon"));
+        assert_eq!(status.five_hour.unwrap().pct, inyon_protocol::Num(25.0));
+        assert_eq!(status.seven_day.unwrap().pct, inyon_protocol::Num(10.0));
+        assert_eq!(status.context_used, Some(inyon_protocol::Num(15000.0)));
+    });
+}

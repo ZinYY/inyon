@@ -991,7 +991,7 @@ macro_rules! AGY_NAV {
 }
 macro_rules! AGY_FOOTER {
     () => {
-        re!(r"(?:^|\s{2,})(?:(?:accept-edits|plan|auto) · )?([^\s·]+(?: [^\s·]+)*) · (minimal|low|medium|high|xhigh|max|ultra)(?: · [^·]+)*?\s*$")
+        re!(r"(?:^|\s{2,})(?:(?:accept-edits|plan|auto) · )?((?:Orchestrator · )?[^\s·]+(?: [^\s·]+)*) · (minimal|low|medium|high|xhigh|max|ultra)(?: · [^·]+)*?\s*$")
     };
 }
 macro_rules! AGY_ITEM {
@@ -1010,7 +1010,8 @@ fn parse_antigravity(raw: &[String], pane_width: Option<u32>) -> ScreenState {
     let width = width_of(pane_width, &lines);
     let mut state = new_state(width);
     let last_line = lines.last().map(String::as_str);
-    // the footer's right side always names the model and effort: "[plan · ]Gemini 3.8 Flash · high"
+    // The right side names model/effort, optionally prefixed by a cycle mode and
+    // the Orchestrator badge. Keep the badge so the UI does not imply ordinary Gemini.
     if let Some(foot) = last_line.and_then(|l| AGY_FOOTER!().captures(l)) {
         state.model = Some(foot[1].to_owned());
         state.effort = Some(foot[2].to_owned());

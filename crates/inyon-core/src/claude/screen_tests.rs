@@ -673,6 +673,28 @@ mod antigravity_cli {
         assert_eq!(agy(&cap("plan")).model.as_deref(), Some("Gemini 3.8 Flash"));
     }
 
+    #[test]
+    fn orchestrator_footer_keeps_model_effort_and_background_state() {
+        for (prefix, mode) in [("auto · ", "auto"), ("plan · ", "plan"), ("", "default")] {
+            for effort in ["low", "medium", "high", "xhigh"] {
+                for suffix in ["", " · 2 task(s) · /tasks"] {
+                    let lines = screen(&format!("San Diego walk ready.\n────────────────────\n>\n────────────────────\n? for shortcuts    {prefix}Orchestrator · Gemini 4 Neon · {effort}{suffix}\n\n"));
+                    let state = agy(&lines);
+                    assert_eq!(state.model.as_deref(), Some("Orchestrator · Gemini 4 Neon"));
+                    assert_eq!(state.effort.as_deref(), Some(effort));
+                    assert_eq!(state.mode.as_deref(), Some(mode));
+                    assert_eq!(state.input_visible, Some(true));
+                    assert_eq!(state.background, Some(if suffix.is_empty() { None } else { Some("2 background tasks".into()) }));
+                }
+            }
+        }
+        let draft = agy(&screen("────────────────────\n> Orchestrator · Gemini 4 Neon · xhigh\n────────────────────\n? for shortcuts    auto · Gemini 4 Carbon · low"));
+        assert_eq!(draft.effort.as_deref(), Some("low"));
+        assert_eq!(draft.model.as_deref(), Some("Gemini 4 Carbon"));
+        let clipped = agy(&screen("────────────────────\n>\n────────────────────\nauto · Orchestrator · Gemini…"));
+        assert_eq!(clipped.effort, None);
+    }
+
     /// mode from the footer
     #[test]
     fn mode_from_the_footer() {
