@@ -2421,6 +2421,18 @@ pub(crate) fn codex_state(state: &mut (u32, Option<u64>), pid: u32, shown: Shown
 fn live_hook(pr: &ProbeResult, pane: &str) -> Option<HookPaneState> {
     let hook = pr.hook_panes.get(pane)?;
     let proc = pr.agent_procs.get(pane)?;
+    if proc.kind == AgentKind::Antigravity {
+        // Background invocations inherit TMUX_PANE and overwrite the same hook file.
+        // Only the conversation owned by the selected foreground process may drive
+        // its turn state. A child with the same root is still not the parent's turn.
+        let current = pr.agy_conversations.get(&(proc.pid as i64)).filter(|id| !id.is_empty())?;
+        let data = Some(&hook.data);
+        if data.at("conversationId").str() != Some(current.as_str())
+            || data.at("rootConversationId").str().is_some_and(|root| !root.is_empty() && root != current.as_str())
+        {
+            return None;
+        }
+    }
     (hook.ts >= proc.started_at - 5.0 && hook.from_agent(proc.kind)).then(|| hook.clone())
 }
 

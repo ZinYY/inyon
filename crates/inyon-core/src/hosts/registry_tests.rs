@@ -590,6 +590,80 @@ fn mode_probe(now: f64) -> ProbeResult {
     }
 }
 
+#[test]
+fn antigravity_hooks_require_the_foreground_conversation_not_just_the_pane() {
+    let mut probe = mode_probe(1000.0);
+    probe.agent_procs.get_mut("%9").unwrap().kind = AgentKind::Antigravity;
+    probe.agy_conversations.insert(7, "current".into());
+    for (conversation, root, accepted) in [
+        (Some("current"), Some("current"), true),
+        (Some("current"), None, true),
+        (Some("other"), Some("other"), false),
+        (Some("child"), Some("current"), false),
+        (Some("current"), Some("other"), false),
+        (None, Some("current"), false),
+        (None, None, false),
+    ] {
+        probe.hook_panes.insert("%9".into(), HookPaneState {
+            pane: "%9".into(), ts: 1000.0, agent: Some(AgentKind::Antigravity), event: Some("PreInvocation".into()),
+            data: json!({"conversationId":conversation,"rootConversationId":root}),
+        });
+        assert_eq!(live_hook(&probe, "%9").is_some(), accepted, "{conversation:?}, {root:?}");
+    }
+    probe.hook_panes.get_mut("%9").unwrap().data = json!({"conversationId":"current"});
+    probe.hook_panes.get_mut("%9").unwrap().ts = 800.0;
+    assert!(live_hook(&probe, "%9").is_none(), "an old process's event remains stale");
+    probe.hook_panes.get_mut("%9").unwrap().ts = 1000.0;
+    probe.agy_conversations.clear();
+    assert!(live_hook(&probe, "%9").is_none(), "no identity means no trusted hook");
+}
+
+#[test]
+fn antigravity_foreign_invocations_do_not_toggle_idle_or_repeat_completion() {
+    run(|| async {
+        let b = ModeBox::new();
+        b.draw("San Diego itinerary ready.\n────────────────────\n>\n────────────────────\n? for shortcuts    accept-edits · Gemini 4 Neon · high");
+        let now = now_ms() as f64 / 1000.0;
+        let (got, off) = notifications(MODE_ID);
+        // Reproduce an idle foreground agent while another conversation keeps
+        // overwriting its pane hook file. Then verify a genuine turn still alerts.
+        let samples = [
+            ("other", "PreInvocation", AgentState::Idle),
+            ("other", "Stop", AgentState::Idle),
+            ("child", "PreInvocation", AgentState::Idle),
+            ("child", "Stop", AgentState::Idle),
+            ("current", "PreInvocation", AgentState::Working),
+            ("other", "Stop", AgentState::Working),
+            ("current", "Stop", AgentState::Idle),
+            ("other", "PreInvocation", AgentState::Idle),
+            ("other", "Stop", AgentState::Idle),
+        ];
+        for (i, (conversation, event, expected)) in samples.into_iter().enumerate() {
+            let mut probe = mode_probe(now);
+            probe.home = "/home/test".into();
+            probe.agent_procs.get_mut("%9").unwrap().kind = AgentKind::Antigravity;
+            probe.agy_conversations.insert(7, "current".into());
+            probe.hook_panes.insert("%9".into(), HookPaneState {
+                pane: "%9".into(), ts: now + i as f64, agent: Some(AgentKind::Antigravity), event: Some(event.into()),
+                data: json!({"conversationId":conversation,"rootConversationId":if conversation == "child" {"current"} else {conversation}}),
+            });
+            let pr = Rc::new(RefCell::new(probe));
+            let prev = b.rt.borrow().state.clone();
+            b.rt.borrow_mut().probe = Some(pr.clone());
+            registry().annotate_agents(&b.rt, &pr).await.unwrap();
+            b.rt.borrow_mut().state.sessions = pr.borrow().sessions.clone();
+            assert_eq!(first_agent(&b.rt.borrow().state).state, expected, "sample {i}: {conversation}/{event}");
+            registry().diff_notify(&b.rt, &prev);
+            // The fast screen-refresh path must apply the identical identity guard.
+            b.refresh().await;
+            assert_eq!(first_agent(&b.rt.borrow().state).state, expected, "screen refresh {i}");
+            assert_eq!(got.borrow().len(), usize::from(i >= 6), "notification count at {i}");
+        }
+        assert_eq!(*got.borrow(), ["done"]);
+        off();
+    });
+}
+
 /// One Claude pane on a machine whose screen is whatever the test last drew.
 struct ModeBox {
     screen: Rc<RefCell<String>>,
