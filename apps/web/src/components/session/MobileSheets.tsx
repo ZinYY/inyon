@@ -8,7 +8,7 @@ import { openMenu, Segmented, Sheet, Toggle } from '../ui/primitives.tsx'
 import { UsagePanel } from './Usage.tsx'
 import { ActivityTab, ChangesTab, PagesTab, PreviewTab, useSessionPages } from './Panels.tsx'
 import { FilesTab } from './Workspace.tsx'
-import { FastBadge, GoalSheet, modeMatches } from './ComposerControls.tsx'
+import { FastBadge, GoalSheet, ReportedEffort, modeMatches } from './ComposerControls.tsx'
 import { currentModelId, type SessionModel } from './useSession.ts'
 import { confirmAction } from '../Confirm.tsx'
 import { ProvidersSheet } from '../ProvidersSheet.tsx'
@@ -64,6 +64,7 @@ export function ControlsSheet({ s, open, onClose }: { s: SessionModel; open: boo
               )}
             </div>
           )}
+          {s.efforts.length === 0 && status?.effort && <div><Label>Reasoning effort</Label><ReportedEffort effort={status.effort} /></div>}
           {s.efforts.length > 0 && (
             <div>
               <Label>Reasoning effort</Label>

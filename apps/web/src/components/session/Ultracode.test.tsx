@@ -45,3 +45,26 @@ test("the phone's controls sheet has the switch, and says what it does while on"
   await user.click(screen.getByRole('switch', { name: 'Ultracode' }))
   expect(ultracode).toHaveBeenLastCalledWith(false)
 })
+
+const orchestrator = (effort?: string) => ({ ...session(false), agent: 'antigravity',
+  def: { ...AGENTS.antigravity, models: [{ id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', efforts: [] }] },
+  status: { model: 'Orchestrator · Gemini 4 Neon', modelId: 'Orchestrator (Neon)', effort, updatedAt: 1 },
+  efforts: [],
+}) as SessionModel
+
+test('a reported Orchestrator effort remains visible without inventing selectable levels', async () => {
+  const { rerender } = await render(<ComposerControls s={orchestrator('xhigh')} />)
+  expect(screen.getByLabelText('Reasoning effort: X-high').tagName).toBe('SPAN')
+  expect(screen.queryByRole('button', { name: 'Reasoning effort: X-high' })).toBeNull()
+  rerender(<ComposerControls s={orchestrator('low')} />)
+  expect(screen.getByLabelText('Reasoning effort: Low')).toBeTruthy()
+  expect(screen.queryByLabelText('Reasoning effort: X-high')).toBeNull()
+  rerender(<ComposerControls s={orchestrator()} />)
+  expect(screen.queryByLabelText('Reasoning effort: Low')).toBeNull()
+})
+
+test('the phone controls display Orchestrator effort even without a catalog slider', async () => {
+  await render(<MemoryRouter><ControlsSheet s={orchestrator('xhigh')} open onClose={nothing} /></MemoryRouter>)
+  expect(screen.getByText('Reasoning effort')).toBeTruthy()
+  expect(screen.getByLabelText('Reasoning effort: X-high').tagName).toBe('SPAN')
+})

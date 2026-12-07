@@ -15,6 +15,12 @@ export function FastBadge() {
   return <span title="Fast mode on" aria-label="Fast mode on" className="inline-flex shrink-0 items-center gap-0.5 text-xs text-accent"><Zap className="size-3" aria-hidden="true" />Fast</span>
 }
 
+/** A native value can be known even when the model catalog exposes no switchable levels. */
+export function ReportedEffort({ effort }: { effort: string }) {
+  const label = EFFORT_LABEL[effort] ?? effort
+  return <span title={`Reasoning effort: ${label}`} aria-label={`Reasoning effort: ${label}`} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 font-mono text-[12px] text-fg-2"><Gauge className="size-3.5" aria-hidden="true" />{label}</span>
+}
+
 function Chip({ children, onClick, title, tone, open, innerRef }: { children: React.ReactNode; onClick?: () => void; title?: string; tone?: 'goal'; open?: boolean; innerRef?: React.Ref<HTMLButtonElement> }) {
   return (
     <button
@@ -126,6 +132,7 @@ export function ComposerControls({ s }: { s: SessionModel }) {
           )}
         />
       )}
+      {s.efforts.length === 0 && status?.effort && <ReportedEffort effort={status.effort} />}
       {s.efforts.length > 0 && (
         <Menu
           name="effort"
