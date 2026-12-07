@@ -1563,7 +1563,7 @@ fn codex_unanswered_async_question_keeps_overview_waiting_without_a_chat_subscri
 }
 
 #[test]
-fn notice_titles_use_tmux_names_instead_of_machine_or_conversation_titles() {
+fn notice_titles_include_tmux_and_machine_names_instead_of_conversation_titles() {
     run(|| async {
         const ID: &str = "notice-session-title";
         let captured = Rc::new(RefCell::new(Vec::new()));
@@ -1584,9 +1584,9 @@ fn notice_titles_use_tmux_names_instead_of_machine_or_conversation_titles() {
         idle.sessions[0].name = "Balboa_Park".into();
         registry().diff_notify(&runtime(ID, idle), &working);
         assert_eq!(*captured.borrow(), vec![
-            ("%1".into(), "SanDiego_Paper：待操作".into()),
-            ("%1".into(), "SanDiego_Paper：完成".into()),
-            ("%1".into(), "Balboa_Park：完成".into()),
+            ("%1".into(), "SanDiego_Paper (Box): 待操作".into()),
+            ("%1".into(), "SanDiego_Paper (Box): 完成".into()),
+            ("%1".into(), "Balboa_Park (Box): 完成".into()),
         ]);
         off();
     });

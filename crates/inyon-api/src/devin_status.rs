@@ -62,7 +62,7 @@ pub(crate) fn start() {
                 let Some(rt) = registry().get(&id) else { continue };
                 let machine = rt.borrow().host.clone();
                 let command = format!("exec python3 -u -c {}", shq(include_str!("../../inyon-core/src/features/devin_status.py")));
-                let weak = Rc::downgrade(&w); let h = id.clone();
+                let weak = Rc::downgrade(&w); let h = id.clone(); let machine_name = host.config.name.clone();
                 w.borrow_mut().generation += 1; let generation = w.borrow().generation;
                 let stream = machine.stream(&command, move |line| {
                     let (Some(w), Ok(v)) = (weak.upgrade(), serde_json::from_str::<Value>(&line)) else { return };
@@ -79,7 +79,7 @@ pub(crate) fn start() {
                     w.rows=rows; w.online=available;
                     if changed { crate::clients::announce(&snapshot(&h,&w)); }
                     drop(w);
-                    for row in notices { crate::clients::announce(&completion_notice(&h, row)); }
+                    for row in notices { crate::clients::announce(&completion_notice(&h, &machine_name, row)); }
                 }, true);
                 match stream {
                     Ok(stream) => {
@@ -95,14 +95,14 @@ pub(crate) fn start() {
     });
 }
 
-fn completion_notice(host: &str, row: DevinActivity) -> ServerMsg {
+fn completion_notice(host: &str, machine: &str, row: DevinActivity) -> ServerMsg {
     let body = match row.body.filter(|body| !body.is_empty()) {
         Some(body) if row.title.is_empty() || row.title == body => body,
         Some(body) => format!("{}\n{body}", row.title),
         None if !row.title.is_empty() => row.title,
         None => "Devin finished".into(),
     };
-    ServerMsg::DevinNotify { host: host.into(), session: row.id, title: "Devin：完成".into(), body }
+    ServerMsg::DevinNotify { host: host.into(), session: row.id, title: format!("Devin ({machine}): 完成"), body }
 }
 
 #[cfg(test)]
@@ -113,9 +113,9 @@ mod tests {
     fn completion_title_is_stable_and_conversation_details_and_route_are_preserved() {
         let mut finished = row("park", AgentState::Idle, Some("a"));
         finished.body = Some("Walk ready".into());
-        let ServerMsg::DevinNotify { host, session, title, body } = completion_notice("laptop", finished) else { panic!("expected completion") };
+        let ServerMsg::DevinNotify { host, session, title, body } = completion_notice("laptop", "Test Mac", finished) else { panic!("expected completion") };
         assert_eq!((host.as_str(), session.as_str()), ("laptop", "park"));
-        assert_eq!(title, "Devin：完成");
+        assert_eq!(title, "Devin (Test Mac): 完成");
         assert_eq!(body, "San Diego\nWalk ready");
     }
     #[test]

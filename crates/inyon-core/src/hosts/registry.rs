@@ -2158,7 +2158,7 @@ impl Registry {
                     let background = p.agent.as_ref().and_then(|a| a.background.as_deref()).is_some_and(|b| !b.is_empty());
                     // Freeze the tmux name in the event, including delayed/offline delivery.
                     let name = if s.name.trim().is_empty() { &agent_name } else { &s.name };
-                    let title = format!("{name}：{}", if now == AgentState::Waiting { "待操作" } else { "完成" });
+                    let title = format!("{name} ({}): {}", state.config.name, if now == AgentState::Waiting { "待操作" } else { "完成" });
                     let key = turn_key(&host_id, &p.id);
                     // anything but a bare idle pane means the turn goes on: a finish on hold is off
                     if now != AgentState::Idle || background {
