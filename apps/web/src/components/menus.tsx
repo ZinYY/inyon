@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
-import { AlarmClock, AlarmClockOff, Archive, ArchiveRestore, ArrowRight, CircleCheck, CircleX, Download, ExternalLink, FolderOpen, History, Pencil, Pin, PinOff, Plus, Server, SquareTerminal, StickyNote, Tag, Trash2 } from 'lucide-react'
+import { Volume2, VolumeX, AlarmClock, AlarmClockOff, Archive, ArchiveRestore, ArrowRight, CircleCheck, CircleX, Download, ExternalLink, FolderOpen, History, Pencil, Pin, PinOff, Plus, Server, SquareTerminal, StickyNote, Tag, Trash2 } from 'lucide-react'
 import { agentDef, isBusy, type HostState } from '@inyon/protocol'
 import type { MenuItem } from './ui/primitives.tsx'
 import { copyItem, type MenuItems } from './ui/ContextMenu.tsx'
@@ -40,6 +40,7 @@ export function paneMenu(r: PaneRef, nav: NavigateFunction): MenuItem[] {
     { key: 'open', label: 'Open', icon: <ArrowRight className="size-4" />, onSelect: () => nav(href) },
     a && { key: 'terminal', label: 'Open terminal', icon: <SquareTerminal className="size-4" />, onSelect: () => nav(paneHref(host, r.pane.id, 'terminal')) },
     newTab(href),
+    org && { key: m?.muted ? 'unmute' : 'mute', label: m?.muted ? 'Unmute' : 'Mute', icon: m?.muted ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />, onSelect: () => void organizePane(r, { muted: !m?.muted }) },
     // kept by the hub, so every device shows the same (from 0.24)
     org && (m?.pinned !== undefined
       ? { key: 'unpin', label: 'Unpin', icon: <PinOff className="size-4" />, separated: true, onSelect: () => void organizePane(r, { pinned: false }) }

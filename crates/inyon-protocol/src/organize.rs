@@ -100,6 +100,8 @@ pub struct SessionMark {
     /// pinned, at this place among the pinned (0 first)
     pub pinned: Option<u32>,
     pub parked: Option<bool>,
+    /// Suppress every notification channel and native live-status display for this session.
+    pub muted: Option<bool>,
     /// hidden until then, unix ms; the hub clears it once it's past
     pub snoozed_until: Option<u64>,
     /// raise a notice when the snooze ends
@@ -124,6 +126,7 @@ impl SessionMark {
     pub fn is_blank(&self) -> bool {
         self.pinned.is_none()
             && self.parked != Some(true)
+            && self.muted != Some(true)
             && self.snoozed_until.is_none()
             && self.tags.as_ref().is_none_or(Vec::is_empty)
             && self.note.is_none()

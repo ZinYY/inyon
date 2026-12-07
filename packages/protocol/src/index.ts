@@ -758,6 +758,7 @@ export interface SessionMark {
   /** pinned, at this place among the pinned (0 first) */
   pinned?: number
   parked?: boolean
+  muted?: boolean
   /** hidden until then, unix ms; the hub clears it once it's past */
   snoozedUntil?: number
   /** raise a notice when the snooze ends */

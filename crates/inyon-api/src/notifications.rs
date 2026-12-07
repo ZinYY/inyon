@@ -39,7 +39,7 @@ pub(crate) fn is_notice(m: &ServerMsg) -> bool {
     matches!(m, ServerMsg::Notify { .. } | ServerMsg::PageNotify { .. } | ServerMsg::CompanionReply { .. } | ServerMsg::DevinNotify { .. })
 }
 pub(crate) fn record(msg: &ServerMsg) -> Option<Event> {
-    if !is_notice(msg) { return None; }
+    if !is_notice(msg) || inyon_core::features::organize::notification_muted(msg) { return None; }
     let mut event = msg.clone();
     // A notification is an excerpt, never an unbounded conversation cache.
     fn clip(s: &mut String) { *s = s.chars().take(2048).collect(); }
@@ -67,6 +67,7 @@ pub(crate) fn resume(after: Option<&str>) -> (Vec<Event>, String, bool) {
     (events, tip, gap)
 }
 pub(crate) fn replayable(m: &ServerMsg, hosts: &[HostState]) -> bool {
+    if inyon_core::features::organize::notification_muted(m) { return false; }
     if let ServerMsg::Notify { host, pane, kind: NotifyKind::Waiting, .. } = m {
         // A historical question is actionable only when the current snapshot confirms it.
         return hosts.iter().filter(|h| h.config.id == *host && h.status == HostStatus::Online)
@@ -79,7 +80,7 @@ pub(crate) fn replayable(m: &ServerMsg, hosts: &[HostState]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn setup() { crate::test_util::core(); inyon_core::platform::store::use_store(std::rc::Rc::new(inyon_core::platform::store::MemoryStore::new())); }
+    fn setup() { inyon_core::features::organize::reset(); crate::test_util::core(); inyon_core::platform::store::use_store(std::rc::Rc::new(inyon_core::platform::store::MemoryStore::new())); }
     fn done() -> ServerMsg { ServerMsg::Notify { host: "laptop".into(), pane: "%1".into(), kind: NotifyKind::Done, title: "Done".into(), body: "San Diego itinerary".into(), agent: None } }
     #[test]
     fn same_content_has_distinct_ids_and_resumes_once() {

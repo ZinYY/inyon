@@ -8,7 +8,7 @@ import { ContextMenuHost } from './ui/ContextMenu.tsx'
 import { ActionSheets } from './menus.tsx'
 import { useStore } from '../lib/store.ts'
 import { allPanes } from '../lib/overview.ts'
-import { api } from '../test/fakes.ts'
+import { api, emit } from '../test/fakes.ts'
 import { agentPane, host } from '../test/fixtures.ts'
 import { flush, renderSettled as render } from '../test/render.tsx'
 
@@ -127,4 +127,24 @@ test("a custom agent's card names it, with the logo of the agent it works like",
   expect(screen.getByText('Claude YOLO')).toBeTruthy()
   expect(screen.queryByText('Claude Code', { selector: 'span.truncate' })).toBeNull()
   expect(screen.getByRole('img', { name: 'Claude Code' })).toBeTruthy()
+})
+
+
+test('Mute/Unmute is shared by overview menus and the sidebar, with a persistent right-hand indicator', async () => {
+  const hosts = [asking()]
+  const organize = { v: 2, sessions: [] as any[], projects: [], groups: [], spaces: [] }
+  emit({ t: 'overview', hosts, organize })
+  const r = allPanes(hosts)[0]!
+  await render(<MemoryRouter><SessionCard r={r} /><ContextMenuHost /></MemoryRouter>)
+  fireEvent.contextMenu(screen.getByText('Migrate auth'), { clientX: 10, clientY: 10 })
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Mute' }))
+  expect(api.organize).toHaveBeenCalledWith('box', '%1', { muted: true })
+  await act(() => emit({ t: 'overview', hosts, organize: { ...organize, sessions: [{ id: 's-mute', host: 'box', pane: '%1', live: true, seen: 1, muted: true }] } }))
+  expect(screen.getByLabelText('Muted')).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: 'Actions for Migrate auth' }))
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Unmute' }))
+  expect(api.organize).toHaveBeenLastCalledWith('box', '%1', { muted: false })
+  await act(() => emit({ t: 'overview', hosts, organize }))
+  expect(screen.queryByLabelText('Muted')).toBeNull()
+  emit({ t: 'overview', hosts: [] })
 })

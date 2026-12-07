@@ -41,6 +41,7 @@ fn events(req: Req) -> Resp {
     let out = Output { tx, queued: Arc::new(AtomicUsize::new(0)), stop: Arc::new(Notify::new()) };
     let sink = out.clone();
     let client = clients::new_client(move |msg| sink.send(msg));
+    clients::mark_monitor(&client);
     let stop = out.stop.clone();
     let release = crate::auth::hold_socket(&req, Rc::new(move |_, _| stop.notify_one()));
     // Set quiet before registering, so this background stream never requests faster host polls.

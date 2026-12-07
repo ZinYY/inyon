@@ -95,7 +95,7 @@ fn the_routes_change_what_every_device_reads() {
 }
 
 #[test]
-fn a_change_reaches_v1_apps_in_the_overview_and_a_quiet_one_when_it_comes_back() {
+fn a_change_reaches_v1_apps_including_quiet_background_monitors() {
     crate::test_util::block(async {
         let r = setup();
         let got = Rc::new(RefCell::new(Vec::<ServerMsg>::new()));
@@ -116,7 +116,7 @@ fn a_change_reaches_v1_apps_in_the_overview_and_a_quiet_one_when_it_comes_back()
         client_message(&c, r#"{"t":"quiet","on":true}"#);
         let n = got.borrow().len();
         ask(&r, "PATCH", "/api/hosts/h/panes/8/organize", json!({ "pinned": true })).await;
-        assert_eq!(got.borrow().len(), n, "in the background: nothing");
+        assert!(got.borrow().len() > n, "background monitors need immediate organize updates");
         client_message(&c, r#"{"t":"quiet","on":false}"#);
         assert_eq!(last_organize(&got).unwrap().sessions.len(), 2, "back: all of it");
         close_client(&c);
@@ -245,5 +245,62 @@ fn messages_sent_later_sleep_rules_and_prompts_have_routes_and_prompts_stay_out_
         let (org, _) = view.apply(&f[0]);
         assert_eq!(org.unwrap().sends, None);
         close_client(&c);
+    });
+}
+
+#[test]
+fn mute_is_hub_owned_filters_all_notice_delivery_and_native_status_but_not_web_overview() {
+    crate::test_util::block(async {
+        let r = setup();
+        let web = Rc::new(RefCell::new(Vec::<ServerMsg>::new()));
+        let g = web.clone(); let wc = new_client(move |m| g.borrow_mut().push(m.clone()));
+        add_client(&wc); client_message(&wc, r#"{"t":"sub.overview"}"#);
+        let native = Rc::new(RefCell::new(Vec::<ServerMsg>::new()));
+        let g = native.clone(); let nc = new_client(move |m| g.borrow_mut().push(m.clone()));
+        add_client(&nc);
+        client_message(&nc, r#"{"t":"quiet","on":true}"#);
+        client_message(&nc, r#"{"t":"sub.overview"}"#);
+        client_message(&nc, r#"{"t":"sub.notifications"}"#);
+        let push = Rc::new(RefCell::new(Vec::<ServerMsg>::new()));
+        let g = push.clone(); crate::clients::on_notice(move |m| g.borrow_mut().push(m.clone()));
+        let (_, cursor, _) = crate::notifications::resume(None);
+        let panes = |messages: &Rc<RefCell<Vec<ServerMsg>>>| -> Vec<String> {
+            messages.borrow().iter().rev().find_map(|m| match m {
+                ServerMsg::Overview { hosts, .. } => Some(hosts.iter().flat_map(|h| &h.sessions).flat_map(|s| &s.windows).flat_map(|w| &w.panes).map(|p| p.id.clone()).collect()),
+                _ => None,
+            }).unwrap()
+        };
+        let (status, saved) = ask(&r, "PATCH", "/api/hosts/h/panes/7/organize", json!({"muted":true})).await;
+        assert_eq!(status, 200); assert_eq!(saved["session"]["muted"], true);
+        assert_eq!(panes(&web), vec!["%7", "%8"]);
+        assert_eq!(panes(&native), vec!["%8"], "native display receives no muted task, even in quiet mode");
+        organize::reset(); assert_eq!(organize::get().sessions[0].muted, Some(true), "survives Hub restart");
+        let event = |pane: &str, kind| ServerMsg::Notify { host:"h".into(),pane:pane.into(),kind,title:"San Diego".into(),body:"Balboa Park".into(),agent:None };
+        let done=event("%7", inyon_protocol::NotifyKind::Done);
+        let waiting=event("%7", inyon_protocol::NotifyKind::Waiting);
+        let devin=ServerMsg::DevinNotify {host:"h".into(),session:"conv-7".into(),title:"Devin".into(),body:"San Diego itinerary".into()};
+        web.borrow_mut().clear();native.borrow_mut().clear();push.borrow_mut().clear();
+        for e in [&done,&waiting,&devin] {
+            crate::clients::announce(e);
+            assert!(!crate::notifications::replayable(e, &[machine()]));
+            assert!(crate::notifications::record(e).is_none());
+        }
+        assert!(web.borrow().is_empty());assert!(native.borrow().is_empty());assert!(push.borrow().is_empty());
+        assert!(crate::notifications::resume(Some(&cursor)).0.is_empty(), "mute leaves no replay backlog");
+        // Native Devin rows also follow the same conversation mark, even without a live pane.
+        let ds:ServerMsg=serde_json::from_value(json!({"t":"devin.status","host":"h","online":true,"sessions":[
+            {"id":"conv-7","title":"Muted","state":"working","updated":1},
+            {"id":"other","title":"Visible","state":"working","updated":1}
+        ]})).unwrap();
+        crate::clients::announce(&ds);
+        match native.borrow().last().unwrap() { ServerMsg::DevinStatus{sessions,..} => assert_eq!(sessions.iter().map(|s|s.id.as_str()).collect::<Vec<_>>(), vec!["other"]),_=>panic!() }
+        match web.borrow().last().unwrap() { ServerMsg::DevinStatus{sessions,..} => assert_eq!(sessions.len(),2),_=>panic!() }
+        ask(&r,"PATCH","/api/hosts/h/panes/7/organize",json!({"muted":false})).await;
+        assert_eq!(panes(&native),vec!["%7","%8"]);
+        crate::clients::announce(&done);
+        assert!(matches!(native.borrow().last(),Some(ServerMsg::NotificationEvent{..})));
+        assert!(matches!(push.borrow().last(),Some(ServerMsg::Notify{..})));
+        assert_eq!(crate::notifications::resume(Some(&cursor)).0.len(),1,"only the post-unmute completion replays");
+        close_client(&nc);close_client(&wc);
     });
 }

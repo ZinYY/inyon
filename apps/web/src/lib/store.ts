@@ -164,9 +164,7 @@ export const useStore = create<Store>((set, get) => ({
   toast: (t) => {
     const id = ++toastId
     // one per session: a newer notice about the same conversation replaces the older one
-    set({ toasts: [...get().toasts.filter((x) => !t.href || x.href !== t.href).slice(-2), { ...t, id }] })
-    // one with an action (Undo) stays a little longer, so there is time to reach it
-    setTimeout(() => get().dismiss(id), t.tone === 'error' || t.action ? 6000 : 4500)
+    set({ toasts: [...get().toasts.filter((x) => !t.href || x.href !== t.href), { ...t, id }] })
   },
   dismiss: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
   setSettings: (p) => {
@@ -344,6 +342,33 @@ function onMessage(m: Tagged) {
   }
 }
 
+export function sessionMuted(host: string, pane?: string, conv?: string) {
+  return useStore.getState().organize.sessions.some((m) => m.host === host && m.muted &&
+    ((!!pane && m.live && m.pane === pane) || (!!conv && m.conv === conv)))
+}
+
+useStore.subscribe((state, previous) => {
+  if (state.organize === previous.organize) return
+  const hrefs = new Set<string>()
+  for (const m of state.organize.sessions.filter((m) => m.muted)) {
+    if (m.live) {
+      const tag = notifyTag(m.host, m.pane)
+      asking.delete(tag)
+      void closeBrowserNotification(tag)
+      if (isNative()) void clearNativeNotification(tag)
+      hrefs.add(`/m/${encodeURIComponent(m.host)}/p/${m.pane.replace(/^%/, '')}`)
+    }
+    if (m.conv) {
+      const tag = `devin:${m.host}:${m.conv}`
+      void closeBrowserNotification(tag)
+      if (isNative()) void clearNativeNotification(tag)
+      hrefs.add(`/m/${encodeURIComponent(m.host)}/devin/${encodeURIComponent(m.conv)}`)
+    }
+  }
+  const toasts = state.toasts.filter((t) => !t.href || !hrefs.has(t.href))
+  if (toasts.length !== state.toasts.length) useStore.setState({ toasts })
+})
+
 /** Replies already shown, so one that comes twice (two tabs of the hub, a reconnect) shows once. */
 const companionSeen = new Set<string>()
 
@@ -351,6 +376,7 @@ const companionSeen = new Set<string>()
  * The companion agent finished a turn: notify even while its chat is open.
  */
 export function companionReply(m: Extract<ServerMsg, { t: 'companion.reply' }>) {
+  if (sessionMuted(m.host, m.pane)) return
   if (companionSeen.has(m.id)) return
   companionSeen.add(m.id)
   if (companionSeen.size > 50) companionSeen.delete(companionSeen.values().next().value!)
@@ -369,7 +395,7 @@ function systemNotice(title: string, body: string, href: string, tag: string, ki
 }
 
 function devinNotify(m: Extract<ServerMsg, { t: 'devin.notify' }>) {
-  if (!useStore.getState().settings.notifyDone) return
+  if (!useStore.getState().settings.notifyDone || sessionMuted(m.host, undefined, m.session)) return
   const href = `/m/${encodeURIComponent(m.host)}/devin/${encodeURIComponent(m.session)}`
   toast({ title: m.title, body: m.body, tone: 'success', href, agent: 'devin' })
   systemNotice(m.title, m.body, href, `devin:${m.host}:${m.session}`, 'done')
@@ -457,6 +483,7 @@ export const notifyTag = (host: string, pane?: string) => (pane ? `${host}:${pan
 function notify(m: Extract<ServerMsg, { t: 'notify' }>) {
   const { settings } = useStore.getState()
   const machine = m.kind === 'offline' || m.kind === 'online'
+  if (!machine && sessionMuted(m.host, m.pane)) return
   const href = machine ? `/machines/${encodeURIComponent(m.host)}` : `/m/${encodeURIComponent(m.host)}/p/${m.pane.replace(/^%/, '')}`
   if (!machine) {
     const kind = m.kind as ActivityEvent['kind']
@@ -480,11 +507,11 @@ function notify(m: Extract<ServerMsg, { t: 'notify' }>) {
     // the overview with the question's answers comes a moment after the notice; a question
     // answered meanwhile gets no notification
     setTimeout(() => {
-      if (asking.has(tag)) void nativeNotify(m.title, m.body, href, tag, m.kind, choicesFor(m.host, m.pane))
+      if (asking.has(tag) && !sessionMuted(m.host, m.pane)) void nativeNotify(m.title, m.body, href, tag, m.kind, choicesFor(m.host, m.pane))
     }, ANSWERS_WAIT_MS)
     return
   }
-  if ('Notification' in window && Notification.permission === 'granted') {
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     if (m.kind === 'waiting') asking.set(tag, { host: m.host, pane: m.pane })
     else asking.delete(tag)
     void showBrowserNotification(m.title, m.body, href, tag, m.kind)

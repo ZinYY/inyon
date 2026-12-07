@@ -20,6 +20,7 @@ use serde_json::Value;
 pub struct Client {
     overview: Cell<bool>,
     notices: Cell<bool>,
+    monitor: Cell<bool>,
     /// in the background: overviews only when a machine or an agent's state changes (see `quiet_key`)
     quiet: Cell<bool>,
     /// `quiet_key` of the last overview a quiet app was sent
@@ -33,11 +34,48 @@ pub struct Client {
 
 impl Subscriber for Client {
     fn send(&self, msg: &ServerMsg) {
+        if self.monitor.get() {
+            if organize::notification_muted(msg) { return; }
+            if let Some(filtered) = monitor_snapshot(msg) {
+                (self.out)(&filtered);
+                return;
+            }
+        }
         (self.out)(msg)
     }
 }
 
+/// Native monitors receive ready-to-display state; web overviews keep every session.
+/// Keep filtering here so SSE and the older WebSocket compatibility transport agree.
+fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
+    if !matches!(msg, ServerMsg::Overview { .. } | ServerMsg::DevinStatus { .. }) { return None; }
+    let org = organize::get();
+    let muted = |host: &str, pane: &str, conv: Option<&str>| org.sessions.iter().any(|m|
+        m.host == host && m.muted == Some(true) &&
+        ((!pane.is_empty() && m.live && m.pane == pane) || conv.is_some_and(|id| m.conv.as_deref() == Some(id))));
+    match msg {
+        ServerMsg::Overview { hosts, organize } => {
+            let mut hosts = hosts.clone();
+            for h in &mut hosts {
+                for s in &mut h.sessions { for w in &mut s.windows {
+                    w.panes.retain(|p| !muted(&h.config.id, &p.id, p.agent.as_ref().and_then(|a| a.session_id.as_deref())));
+                } }
+            }
+            Some(ServerMsg::Overview { hosts, organize: organize.clone() })
+        }
+        ServerMsg::DevinStatus { host, online, sessions } => Some(ServerMsg::DevinStatus {
+            host: host.clone(), online: *online,
+            sessions: sessions.iter().filter(|s| !muted(host, s.pane.as_deref().unwrap_or(""), Some(&s.id))).cloned().collect(),
+        }),
+        _ => None,
+    }
+}
+
 pub type ClientRef = Rc<Client>;
+
+/// Called by the native SSE route before the first snapshot.
+pub fn mark_monitor(c: &ClientRef) { c.monitor.set(true); }
+
 type Sink = Rc<dyn Fn(&ServerMsg)>;
 type Off = Rc<RefCell<Option<Box<dyn Fn()>>>>;
 
@@ -55,6 +93,7 @@ pub fn new_client(out: impl Fn(&ServerMsg) + 'static) -> ClientRef {
     Rc::new(Client {
         overview: Cell::new(false),
         notices: Cell::new(false),
+        monitor: Cell::new(false),
         quiet: Cell::new(false),
         sent_key: RefCell::new(String::new()),
         chats: RefCell::new(IndexSet::new()),
@@ -73,6 +112,7 @@ pub fn new_client2(out: impl Fn(crate::streams::Wire) + 'static) -> ClientRef {
     Rc::new(Client {
         overview: Cell::new(false),
         notices: Cell::new(false),
+        monitor: Cell::new(false),
         quiet: Cell::new(false),
         sent_key: RefCell::new(String::new()),
         chats: RefCell::new(IndexSet::new()),
@@ -129,6 +169,7 @@ fn deliver(msg: &ServerMsg) {
     }
 }
 pub fn announce(msg: &ServerMsg) {
+    if organize::notification_muted(msg) { return; }
     deliver(msg);
     for sink in SINKS.with(|s| s.borrow().clone()) {
         sink(msg);
@@ -202,11 +243,17 @@ fn organize_changed() {
     let key = quiet_key(&hosts);
     let msg = overview_msg(hosts);
     for c in all() {
-        if !c.overview.get() || c.quiet.get() {
+        if !c.overview.get() {
             continue;
         }
         *c.sent_key.borrow_mut() = key.clone();
         c.send(&msg);
+    }
+    // Native Devin status is cached separately by monitors; replace that projection too,
+    // including when the agent itself hasn't changed since Mute/Unmute.
+    let devin = crate::devin_status::snapshots();
+    for c in all().into_iter().filter(|c| c.monitor.get()) {
+        for msg in &devin { c.send(msg); }
     }
     crate::streams::organize_changed();
 }
@@ -289,6 +336,7 @@ pub fn listen() {
                 let ServerMsg::CompanionReply { text, .. } = &msg else { return };
                 let body = inyon_core::claude::last_reply::plain_line(text, 180);
                 let notice = ServerMsg::Notify { host, pane, kind: NotifyKind::Done, title: "Companion".into(), body, agent: companion::agent() };
+                if organize::notification_muted(&notice) { return; }
                 for sink in SINKS.with(|s| s.borrow().clone()) {
                     sink(&notice);
                 }
@@ -350,6 +398,12 @@ pub fn client_message(c: &ClientRef, text: &str) {
         "ping" => c.send(&ServerMsg::Pong),
         "sub.notifications" => {
             c.notices.set(true);
+            // Existing Android compatibility sockets subscribe to the journal in quiet mode;
+            // browser UI sockets do not subscribe to the journal. No APK update is needed.
+            if c.quiet.get() && c.v2.is_none() && !c.monitor.replace(true) && c.overview.get() {
+                c.send(&overview_msg(registry().overview()));
+                for message in crate::devin_status::snapshots() { c.send(&message); }
+            }
             let (events, cursor, gap) = crate::notifications::resume(m.get("after").and_then(Value::as_str));
             let hosts = registry().overview();
             for e in events {

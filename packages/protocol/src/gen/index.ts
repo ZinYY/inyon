@@ -996,6 +996,10 @@ seen: number,
  */
 pinned?: number, parked?: boolean, 
 /**
+ * Suppress every notification channel and native live-status display for this session.
+ */
+muted?: boolean, 
+/**
  * hidden until then, unix ms; the hub clears it once it's past
  */
 snoozedUntil?: number, 

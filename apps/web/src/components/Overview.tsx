@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import clsx from 'clsx'
-import { AlarmClock, ChevronRight, ArrowRight, Check, Gauge, MoreHorizontal, Pin, SquareTerminal, StickyNote } from 'lucide-react'
+import { VolumeX, AlarmClock, ChevronRight, ArrowRight, Check, Gauge, MoreHorizontal, Pin, SquareTerminal, StickyNote } from 'lucide-react'
 import { agentDef, AGENTS, isBusy, type HostState, type RateWindow } from '@inyon/protocol'
 import { type PaneRef, paneHref, paneTitle } from '../lib/overview.ts'
 import { RESPONSE_TITLE, liveWindow, money, resetsIn, responseTime, shortPath, timeAgo, tokens } from '../lib/format.ts'
@@ -157,6 +157,7 @@ export const SessionCard = memo(function SessionCard({ r, showHost = true }: { r
             )}
           />
         </span>
+        {mark?.muted && <VolumeX aria-label="Muted" className="size-3.5 shrink-0 text-fg-3" />}
       </div>
       <div className="pointer-events-none min-w-0">
         <div className="truncate text-[17px] font-semibold tracking-[-0.03em]">{title}</div>

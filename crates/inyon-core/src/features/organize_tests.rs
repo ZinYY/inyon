@@ -470,3 +470,23 @@ fn the_clock_forgets_marks_gone_a_month_even_when_nothing_else_happens() {
         assert!(kv::get_value(KEY).unwrap()["sessions"].as_array().unwrap().is_empty());
     });
 }
+
+#[test]
+fn mute_follows_the_conversation_and_never_leaks_to_a_reused_pane() {
+    run(|| async {
+        fresh();
+        put(machine(&[("$1", "San Diego", &[("%3", "/w/trip", Some("conv-a"))])]));
+        let m=mark_pane("box","%3",&patch(json!({"muted":true}))).unwrap().unwrap();
+        assert_eq!(m.muted,Some(true)); assert!(!m.is_blank());
+        let event=|pane:&str| inyon_protocol::ServerMsg::Notify{host:"box".into(),pane:pane.into(),kind:inyon_protocol::NotifyKind::Done,title:"San Diego".into(),body:String::new(),agent:None};
+        assert!(notification_muted(&event("%3")));
+        put(machine(&[("$2", "Other", &[("%3", "/w/other", Some("conv-b"))]),("$3","Resumed",&[("%9","/w/trip",Some("conv-a"))])]));
+        reconcile(&registry().overview());
+        assert!(!notification_muted(&event("%3")));
+        assert!(notification_muted(&event("%9")));
+        assert!(SessionPatch::read(&json!({"muted":"yes"}),T).is_err());
+        assert!(mark_pane("box","%9",&patch(json!({"muted":false}))).unwrap().is_none());
+        assert!(!notification_muted(&event("%9")));
+        fresh();
+    });
+}

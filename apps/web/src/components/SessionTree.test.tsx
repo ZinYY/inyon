@@ -8,7 +8,7 @@ import { agentPane, host, pane } from '../test/fixtures.ts'
 import { flush, renderSettled as render } from '../test/render.tsx'
 import { ContextMenuHost } from './ui/ContextMenu.tsx'
 import { ActionSheets } from './menus.tsx'
-import { api } from '../test/fakes.ts'
+import { api, emit } from '../test/fakes.ts'
 
 const machine = (id: string, titles: string[], more: Partial<HostState> = {}) =>
   host(id, { ...more, panes: titles.map((t, i) => (t === 'zsh' ? pane(`%${i}`) : agentPane(`%${i}`, 'claude', { title: t }))) })
@@ -103,4 +103,17 @@ describe('the sidebar session tree', () => {
     await flush()
     expect(api.renameTmuxSession.mock.calls.at(-1)).toEqual(['laptop', '$1', 'experiment'])
   })
+})
+
+
+test('muted sidebar rows keep their status and expose Unmute on right click', async () => {
+  const hosts = [machine('box', ['San Diego'])]
+  emit({ t: 'overview', hosts, organize: { v: 2, sessions: [{ id: 's-mute', host: 'box', pane: '%0', live: true, seen: 1, muted: true }], projects: [], groups: [], spaces: [] } })
+  await render(<MemoryRouter><SessionTree hosts={hosts} /><ContextMenuHost /></MemoryRouter>)
+  const row = screen.getByRole('link', { name: /San Diego/ })
+  expect(within(row).getByLabelText('Muted')).toBeTruthy()
+  fireEvent.contextMenu(row, { clientX: 20, clientY: 20 })
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Unmute' }))
+  expect(api.organize).toHaveBeenCalledWith('box', '%0', { muted: false })
+  emit({ t: 'overview', hosts: [] })
 })

@@ -13,13 +13,13 @@ const FLING = 70
 
 export function Toasts() {
   const toasts = useStore((s) => s.toasts)
-  // a stack: a new one drops in at the top, one that goes (dismissed or timed out) fades where it
+  // a stack: a new one drops in at the top, one that goes (dismissed) fades where it
   // was while the others glide into its place. One column, as wide as a toast, at the right on a
   // wide screen
   return (
     <AnimatedList
       enter="animate-toast-in"
-      className="pt-safe pointer-events-none fixed inset-x-0 top-0 z-[60] grid grid-cols-[minmax(0,24rem)] justify-center gap-2 px-3 pt-3 sm:justify-end sm:px-5"
+      className="pt-safe pointer-events-none fixed inset-x-0 top-0 z-[60] max-h-[60dvh] overflow-y-auto overscroll-contain grid grid-cols-[minmax(0,24rem)] justify-center gap-2 px-3 pt-3 sm:justify-end sm:px-5"
       items={toasts.map((t) => ({ key: String(t.id), node: <ToastCard t={t} /> }))}
     />
   )

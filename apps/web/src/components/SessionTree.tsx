@@ -1,7 +1,7 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import clsx from 'clsx'
-import { ChevronRight, SquareTerminal } from 'lucide-react'
+import { VolumeX, ChevronRight, SquareTerminal } from 'lucide-react'
 import { isBusy, type HostState } from '@inyon/protocol'
 import { paneHref, paneTitle, terminalName, type PaneRef } from '../lib/overview.ts'
 import { groupPanes, loadFolded, matchesQuery, saveFolded, tmuxTarget } from '../lib/groups.ts'
@@ -11,6 +11,9 @@ import { MachineIcon, machineKindOf } from './ui/MachineIcon.tsx'
 import { FilterInput } from './ui/FilterInput.tsx'
 import { contextMenu, type MenuItems } from './ui/ContextMenu.tsx'
 import { machineMenu, paneMenu, tmuxSessionMenu } from './menus.tsx'
+
+import { useStore } from '../lib/store.ts'
+import { markFor } from '../lib/organize.ts'
 
 const notCompanion = (r: PaneRef) => !r.pane.companion
 
@@ -110,6 +113,7 @@ const TreeRow = memo(
   function TreeRow({ r, oneHost, active }: { r: PaneRef; oneHost: boolean; active: boolean }) {
     const href = paneHref(r.host.config.id, r.pane.id)
     const nav = useNavigate()
+    const muted = useStore((s) => markFor(s.organize, r.host.config.id, r.pane.id)?.muted)
     return (
       <Link
         to={href}
@@ -125,6 +129,7 @@ const TreeRow = memo(
         <span className="min-w-0 flex-1 truncate">{r.pane.agent ? paneTitle(r) : (terminalName(r) ?? r.pane.command)}</span>
         <span className="shrink-0 font-mono text-[12px] text-fg-3">:{r.window.index}</span>
         {r.pane.agent && <StateDot state={shownState(r.pane.agent, r.host)} />}
+        {muted && <VolumeX aria-label="Muted" className="size-3.5 shrink-0 text-fg-3" />}
       </Link>
     )
   },

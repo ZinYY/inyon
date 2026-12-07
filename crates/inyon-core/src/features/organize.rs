@@ -196,6 +196,20 @@ pub fn current() -> Organize {
     get()
 }
 
+/// A notification can use either its live pane or its native conversation identity.
+/// Reading the cached record avoids a registry reconciliation on every notification.
+pub fn notification_muted(msg: &inyon_protocol::ServerMsg) -> bool {
+    use inyon_protocol::ServerMsg;
+    let (host, pane, conv) = match msg {
+        ServerMsg::Notify { host, pane, .. } | ServerMsg::CompanionReply { host, pane, .. } => (host, Some(pane.as_str()), None),
+        ServerMsg::DevinNotify { host, session, .. } => (host, None, Some(session.as_str())),
+        _ => return false,
+    };
+    with(|st| st.org.sessions.iter().any(|m| m.host == *host && m.muted == Some(true)
+        && (pane.is_some_and(|p| !p.is_empty() && m.live && m.pane == p)
+            || conv.is_some_and(|c| m.conv.as_deref() == Some(c)))))
+}
+
 /// Forgets what was read, so the next call reads the record again (tests, and a hub that restarts in place).
 pub fn reset() {
     STATE.with(|s| *s.borrow_mut() = None);
@@ -418,6 +432,7 @@ fn tags_field(b: &Map<String, Value>) -> HubResult<Option<Vec<String>>> {
 pub struct SessionPatch {
     pub pinned: Option<bool>,
     pub parked: Option<bool>,
+    pub muted: Option<bool>,
     pub snoozed_until: Option<Option<u64>>,
     pub snooze_notice: Option<bool>,
     pub tags: Option<Vec<String>>,
@@ -467,6 +482,7 @@ impl SessionPatch {
         Ok(SessionPatch {
             pinned: bool_field(b, "pinned")?,
             parked: bool_field(b, "parked")?,
+            muted: bool_field(b, "muted")?,
             snoozed_until,
             snooze_notice: bool_field(b, "snoozeNotice")?,
             tags: tags_field(b)?,
@@ -500,6 +516,9 @@ fn apply(org: &mut Organize, i: usize, p: &SessionPatch) -> HubResult<()> {
         Some(true) if m.pinned.is_none() => m.pinned = Some(next_pin),
         Some(false) => m.pinned = None,
         _ => {}
+    }
+    if let Some(v) = p.muted {
+        m.muted = v.then_some(true);
     }
     if let Some(v) = p.parked {
         m.parked = v.then_some(true);
@@ -584,6 +603,7 @@ pub fn mark_pane(host_id: &str, pane_id: &str, patch: &SessionPatch) -> HubResul
                     seen: now_ms(),
                     pinned: None,
                     parked: None,
+                    muted: None,
                     snoozed_until: None,
                     snooze_notice: None,
                     tags: None,

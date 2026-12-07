@@ -123,7 +123,9 @@ fn notice_payload(n: &ServerMsg) -> Option<Value> {
 pub fn start_hub_push() {
     crate::clients::on_notice(|n| {
         let Some(p) = notice_payload(n) else { return };
+        let n = n.clone();
         inyon_core::platform::rt::spawn(async move {
+            if inyon_core::features::organize::notification_muted(&n) { return; }
             push_all(p, None, None).await;
         });
     });

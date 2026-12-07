@@ -242,15 +242,15 @@ describe('the companion agent', () => {
 })
 
 describe('toasts and settings', () => {
-  test('at most three toasts at a time, newest last; one per conversation', () => {
+  test('toasts persist until dismissed, newest last; one per conversation', () => {
     const { toast } = useStore.getState()
     for (const n of [1, 2, 3, 4]) toast({ title: `t${n}`, tone: 'info' })
-    expect(useStore.getState().toasts.map((t) => t.title)).toEqual(['t2', 't3', 't4'])
+    expect(useStore.getState().toasts.map((t) => t.title)).toEqual(['t1', 't2', 't3', 't4'])
     useStore.getState().dismiss(useStore.getState().toasts[0].id)
-    expect(useStore.getState().toasts.map((t) => t.title)).toEqual(['t3', 't4'])
+    expect(useStore.getState().toasts.map((t) => t.title)).toEqual(['t2', 't3', 't4'])
     toast({ title: 'working', tone: 'info', href: '/m/box/p/1' })
     toast({ title: 'finished', tone: 'success', href: '/m/box/p/1' })
-    expect(useStore.getState().toasts.map((t) => t.title)).toEqual(['t3', 't4', 'finished'])
+    expect(useStore.getState().toasts.map((t) => t.title)).toEqual(['t2', 't3', 't4', 'finished'])
   })
 
   test('settings merge and persist', () => {
@@ -534,4 +534,31 @@ describe('fewer renders and a first paint from the device', () => {
     expect(chat('kept')!.stale).toBeUndefined()
     expect(seqs(chat('kept')!.items)).toHaveLength(1)
   })
+})
+
+test('notification toasts do not expire while reading another session', () => {
+  jest.useFakeTimers()
+  try {
+    useStore.getState().toast({ title: 'San Diego itinerary ready', tone: 'success' })
+    jest.advanceTimersByTime(3_600_000)
+    expect(useStore.getState().toasts.map((t) => t.title)).toEqual(['San Diego itinerary ready'])
+  } finally { jest.useRealTimers() }
+})
+
+test('hub mute suppresses session and Devin notices and removes an existing toast', () => {
+  const notice = { t: 'notify' as const, host: 'box', pane: '%1', kind: 'done' as const, title: 'San Diego', body: 'Balboa Park' }
+  emit(notice)
+  expect(useStore.getState().toasts).toHaveLength(1)
+  const organize = { v: 2, sessions: [{ id: 's-test', host: 'box', pane: '%1', live: true, seen: 1, conv: 'devin-one', muted: true }], projects: [], groups: [], spaces: [] }
+  emit({ t: 'overview', hosts: [host('box')], organize })
+  expect(useStore.getState().toasts).toHaveLength(0)
+  emit(notice)
+  emit({ ...notice, kind: 'waiting' })
+  emit({ t: 'devin.notify', host: 'box', session: 'devin-one', title: 'Devin', body: 'Done' })
+  emit({ t: 'companion.reply', host: 'box', pane: '%1', id: 'mute-companion', at: 1, text: 'Done', error: false })
+  expect(useStore.getState().toasts).toHaveLength(0)
+  emit({ t: 'overview', hosts: [host('box')], organize: { ...organize, sessions: [] } })
+  emit(notice)
+  expect(useStore.getState().toasts).toHaveLength(1)
+  emit({ t: 'overview', hosts: [] })
 })

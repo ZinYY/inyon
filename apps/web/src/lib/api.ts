@@ -100,6 +100,7 @@ export type { Uploaded } from './upload.ts'
 /** What PATCH …/organize changes on a session; a field left out stays as it is. */
 export interface SessionPatch {
   pinned?: boolean
+  muted?: boolean
   parked?: boolean | null
   snoozedUntil?: number | null
   snoozeNotice?: boolean | null
