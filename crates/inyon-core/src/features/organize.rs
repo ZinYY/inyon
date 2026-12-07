@@ -197,7 +197,7 @@ pub fn current() -> Organize {
 }
 
 /// A notification can use either its live pane or its native conversation identity.
-/// Reading the cached record avoids a registry reconciliation on every notification.
+/// Reconcile only for a host with muted marks, including the first event after restart.
 pub fn notification_muted(msg: &inyon_protocol::ServerMsg) -> bool {
     use inyon_protocol::ServerMsg;
     let (host, pane, conv) = match msg {
@@ -205,6 +205,8 @@ pub fn notification_muted(msg: &inyon_protocol::ServerMsg) -> bool {
         ServerMsg::DevinNotify { host, session, .. } => (host, None, Some(session.as_str())),
         _ => return false,
     };
+    if !with(|st| st.org.sessions.iter().any(|m| m.host == *host && m.muted == Some(true))) { return false; }
+    if pane.is_some() { reconcile(&registry().overview()); }
     with(|st| st.org.sessions.iter().any(|m| m.host == *host && m.muted == Some(true)
         && (pane.is_some_and(|p| !p.is_empty() && m.live && m.pane == p)
             || conv.is_some_and(|c| m.conv.as_deref() == Some(c)))))
