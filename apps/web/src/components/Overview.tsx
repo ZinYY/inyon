@@ -15,7 +15,7 @@ import { useLongPress } from '../lib/longPress.ts'
 import { contextMenu } from './ui/ContextMenu.tsx'
 import { machineMenu, paneMenu } from './menus.tsx'
 import { tmuxTarget } from '../lib/groups.ts'
-import { isSnoozed, markFor, wakeText } from '../lib/organize.ts'
+import { isSnoozed, markFor, notificationsMuted, wakeText } from '../lib/organize.ts'
 
 /** The parts of a pane ref a card draws; the rest of the machine changing shouldn't redraw it. */
 const samePane = (a: { r: PaneRef; showHost?: boolean }, b: { r: PaneRef; showHost?: boolean }) =>
@@ -100,6 +100,7 @@ export const SessionCard = memo(function SessionCard({ r, showHost = true }: { r
   const context = contextMenu(() => paneMenu(r, nav))
   // pinned, parked or snoozed, tags and a note: the hub's, the same on every device
   const mark = useStore((s) => markFor(s.organize, r.host.config.id, r.pane.id))
+  const muted = useStore((s) => notificationsMuted(s.organize, r.host.config.id, r.pane.id, r.pane.agent?.sessionId))
   const snoozed = isSnoozed(mark) ? mark!.snoozedUntil! : undefined
   // a title given in Inyon takes the place of the session's own name
   const title = mark?.title ?? paneTitle(r)
@@ -111,7 +112,7 @@ export const SessionCard = memo(function SessionCard({ r, showHost = true }: { r
         context.onContextMenu(e)
       }}
       // a tap sinks the whole card a touch, as a button sinks under a press
-      data-waiting={a.state === 'waiting' || undefined}
+      data-waiting={(a.state === 'waiting' && !muted) || undefined}
       className={clsx(
         'group relative flex flex-col gap-3 rounded-3xl border bg-elev p-4 shadow-card transition-[color,background-color,border-color,transform] [-webkit-touch-callout:none] active:scale-[0.99] sm:gap-4 sm:p-5',
         a.state === 'waiting' ? 'border-warn/35' : 'border-line hover:border-line-strong',

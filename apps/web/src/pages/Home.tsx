@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { MoreHorizontal, VolumeX, ChevronRight, Pin, Plug, Plus, Search, WifiOff } from 'lucide-react'
 import { useStore } from '../lib/store.ts'
 import { agentPanes, allPanes, loadOverviewFilter, saveOverviewFilter, type OverviewFilter, type PaneRef } from '../lib/overview.ts'
-import { nextWake, sortPanes } from '../lib/organize.ts'
+import { nextWake, notificationsMuted, sortPanes } from '../lib/organize.ts'
 import { ActivityFeed, DevinLibraryCard, LimitsCard, MachinesTable, SessionCard } from '../components/Overview.tsx'
 import { Logo, useOpenSidebar } from '../components/AppShell.tsx'
 import { Menu, Button, Empty, Segmented, SectionLabel } from '../components/ui/primitives.tsx'
@@ -60,7 +60,6 @@ export function Home() {
   }
   // the companion has its own line above the sessions
   const panes = agentPanes(hosts).filter((r) => !r.pane.companion)
-  const waiting = panes.filter((r) => r.pane.agent!.state === 'waiting')
   const [q, setQ] = useState('')
   const [folded, setFolded] = useState(loadFolded)
   const homeFolded = useMemo(() => new Set([...folded].filter((k) => k.startsWith('home:')).map((k) => k.slice(5))), [folded])
@@ -78,6 +77,8 @@ export function Home() {
   // snoozed, folded away. One that asks something answers from its own card. A search looks
   // through every machine, tags and notes included.
   const organize = useStore((s) => s.organize)
+  const monitored = panes.filter((r) => !notificationsMuted(organize, r.host.config.id, r.pane.id, r.pane.agent?.sessionId))
+  const waiting = monitored.filter((r) => r.pane.agent!.state === 'waiting')
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     // a snooze that ends brings its session back right then
@@ -116,9 +117,9 @@ export function Home() {
     showAfterOpen.current = false
     showNext()
   }, [parkedOpen])
-  const working = panes.filter((r) => busy(r.pane.agent!)).length
+  const working = monitored.filter((r) => busy(r.pane.agent!)).length
   // the status line tells the two apart: a turn in progress, and work left running behind an idle prompt
-  const inFront = panes.filter((r) => r.pane.agent!.state === 'working').length
+  const inFront = monitored.filter((r) => r.pane.agent!.state === 'working').length
   const behind = working - inFront
   // a card being turned on stays, with its spinner, until the machine answers: the hub may report
   // the new state before the request returns, and a card that just vanished says nothing
@@ -227,7 +228,7 @@ export function Home() {
                     : behind
                       ? `${behind} session${behind > 1 ? 's have' : ' has'} work running in the background.`
                     : panes.length
-                      ? 'All quiet. Every session is idle.'
+                      ? monitored.length < panes.length ? 'All quiet. No unmuted sessions are active.' : 'All quiet. Every session is idle.'
                       : 'No agents are running right now.'}
                 </span>
                 {waiting.length > 0 && (

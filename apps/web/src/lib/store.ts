@@ -10,7 +10,7 @@ import { settle, PENDING_MS, type PendingMessage } from './pending.ts'
 import { reuse } from './reuse.ts'
 import { allPanes } from './overview.ts'
 import { clearSnapshots, loadChat, loadOrganize, loadOverview, saveChat, saveOrganize, saveOverview } from './snapshot.ts'
-import { mergeOrganize, NO_ORGANIZE } from './organize.ts'
+import { notificationsMuted, mergeOrganize, NO_ORGANIZE } from './organize.ts'
 import type { ClearingConversation } from './clearConversation.ts'
 export { norm, msgKey, PENDING_MS, type PendingMessage } from './pending.ts'
 
@@ -345,8 +345,7 @@ function onMessage(m: Tagged) {
 export const machineMuted = (host: string) => useStore.getState().organize.mutedHosts?.includes(host) ?? false
 
 export function sessionMuted(host: string, pane?: string, conv?: string) {
-  return machineMuted(host) || useStore.getState().organize.sessions.some((m) => m.host === host && m.muted &&
-    ((!!pane && m.live && m.pane === pane) || (!!conv && m.conv === conv)))
+  return notificationsMuted(useStore.getState().organize, host, pane, conv)
 }
 
 useStore.subscribe((state, previous) => {

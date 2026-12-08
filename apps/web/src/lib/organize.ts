@@ -60,6 +60,12 @@ export function markFor(org: Organize, host: string, pane: string): SessionMark 
   return org.sessions?.find((m) => m.live && m.host === host && m.pane === pane)
 }
 
+/** The same effective mute used by notifications and attention summaries. */
+export function notificationsMuted(org: Organize, host: string, pane?: string, conv?: string): boolean {
+  return !!org.mutedHosts?.includes(host) || org.sessions.some((m) => m.host === host && m.muted &&
+    ((!!pane && m.live && m.pane === pane) || (!!conv && m.conv === conv)))
+}
+
 /** Snoozed until a time still ahead (the hub clears it once it's past, within a few seconds). */
 export const isSnoozed = (m: SessionMark | undefined, now = Date.now()) => !!m?.snoozedUntil && m.snoozedUntil > now
 

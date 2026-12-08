@@ -218,3 +218,26 @@ test('machine header actions mute without folding and right click unmutes with a
   expect(heading.querySelector('[aria-label="Machine muted"]')).toBeNull()
   emit({ t: 'overview', hosts: [] })
 })
+
+test('Overview attention counts ignore muted machines and sessions but cards keep their real state', async () => {
+  const busy = agentPane('%1', 'codex', { title: 'San Diego walk', agent: { kind: 'codex', pid: 1, state: 'working' } })
+  const waiting = asking('%2', 'Pick a park')
+  const hosts = [host('box', { panes: [busy] }), host('laptop', { panes: [waiting] })]
+  const organize = { v: 2, sessions: [], projects: [], groups: [], spaces: [] }
+  emit({ t: 'overview', hosts, organize })
+  await home()
+  expect(screen.getByText('1 session needs you.')).toBeTruthy()
+  await act(() => emit({ t: 'overview', hosts, organize: { ...organize, mutedHosts: ['laptop'] } }))
+  expect(screen.getByText('1 session is working.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Show' })).toBeNull()
+  expect(screen.getByRole('link', { name: 'Pick a park' })).toBeTruthy()
+  expect(document.querySelectorAll('[data-waiting]')).toHaveLength(0)
+  const individual = { id: 'mute-walk', host: 'box', pane: '%1', live: true, seen: 1, muted: true }
+  await act(() => emit({ t: 'overview', hosts, organize: { ...organize, mutedHosts: ['laptop'], sessions: [individual] } }))
+  expect(screen.getByText('All quiet. No unmuted sessions are active.')).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'San Diego walk' })).toBeTruthy()
+  await act(() => emit({ t: 'overview', hosts, organize }))
+  expect(screen.getByText('1 session needs you.')).toBeTruthy()
+  expect(document.querySelectorAll('[data-waiting]')).toHaveLength(1)
+  await act(() => emit({ t: 'overview', hosts: [] }))
+})
