@@ -239,3 +239,35 @@ Still readable.`} />)
   expect(container.querySelector('a[href^="javascript:"]')).toBeNull()
   expect(container.textContent).toContain('Still readable.')
 })
+
+
+test('expectation and regret macros render in inline, display and table math', async () => {
+  const { container } = render(<Markdown text={String.raw`Expected loss $\E[L]$ and regret $\Reg_T(u)$.
+
+$$\E[L] \le \frac{\Reg_T(u)}{T}$$
+
+| Quantity | Bound |
+| --- | --- |
+| Loss | $\E[L] \le \Reg_T(u)/T$ |`} />)
+  await waitFor(() => expect(container.querySelectorAll('.katex')).toHaveLength(4))
+  expect(container.querySelector('.katex-error')).toBeNull()
+  expect(container.querySelectorAll('.katex-display')).toHaveLength(1)
+  expect(container.querySelector('td .katex')).not.toBeNull()
+  const visible = [...container.querySelectorAll('.katex-html')].map((n) => n.textContent).join(' ')
+  expect(visible).toContain('E')
+  expect(visible).toContain('Reg')
+  expect(visible).not.toContain('\\E')
+  expect(visible).not.toContain('\\Reg')
+})
+
+test('math macro overrides stay in their own reply, and code examples stay literal', async () => {
+  const { container, rerender } = render(<Markdown text={String.raw`$\gdef\E{BAD}\gdef\Reg{BAD}\E+\Reg$`} />)
+  await waitFor(() => expect(container.querySelector('.katex-html')?.textContent).toContain('BAD'))
+  rerender(<Markdown text={String.raw`$\E[L]+\Reg_T(u)$
+
+Inline code: ` + '`\\E \\Reg`' + '\n\n```tex\n\\E \\Reg\n```'} />)
+  await waitFor(() => expect(container.querySelector('.katex-html')?.textContent).not.toContain('BAD'))
+  expect(container.querySelector('.katex-error')).toBeNull()
+  expect(container.querySelector('p code')?.textContent).toBe('\\E \\Reg')
+  expect(container.querySelector('pre code')?.textContent).toBe('\\E \\Reg\n')
+})

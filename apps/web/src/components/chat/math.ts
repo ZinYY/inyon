@@ -6,4 +6,13 @@ import 'katex/dist/katex.min.css'
 export const remark = remarkMath
 export { remarkDisplayMath as display } from './remarkDisplayMath.ts'
 export const rehype = rehypeKatex
-export const options = { trust: false, strict: 'ignore' as const, maxExpand: 1000, maxSize: 20 }
+// A fresh macro table per reply prevents \gdef in one message from changing later replies.
+export function options() {
+  return {
+    trust: false,
+    strict: 'ignore' as const,
+    maxExpand: 1000,
+    maxSize: 20,
+    macros: { '\\E': '\\mathbb{E}', '\\Reg': '\\operatorname{Reg}' },
+  }
+}
