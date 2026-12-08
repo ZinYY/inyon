@@ -196,6 +196,22 @@ pub fn current() -> Organize {
     get()
 }
 
+/// Machine preferences are independent of session marks and apply to future sessions too.
+pub fn machine_muted(host: &str) -> bool {
+    with(|st| st.org.muted_hosts.iter().flatten().any(|id| id == host))
+}
+
+pub fn mute_machine(host: &str, muted: bool) -> HubResult<()> {
+    if registry().get(host).is_none() { return Err(http(404, format!("Unknown machine: {host}"))); }
+    change(|org| {
+        let mut hosts = org.muted_hosts.take().unwrap_or_default();
+        hosts.retain(|id| id != host);
+        if muted { hosts.push(host.to_owned()); }
+        org.muted_hosts = (!hosts.is_empty()).then_some(hosts);
+        Ok(())
+    })
+}
+
 /// A notification can use either its live pane or its native conversation identity.
 /// Reconcile only for a host with muted marks, including the first event after restart.
 pub fn notification_muted(msg: &inyon_protocol::ServerMsg) -> bool {
@@ -203,8 +219,10 @@ pub fn notification_muted(msg: &inyon_protocol::ServerMsg) -> bool {
     let (host, pane, conv) = match msg {
         ServerMsg::Notify { host, pane, .. } | ServerMsg::CompanionReply { host, pane, .. } => (host, Some(pane.as_str()), None),
         ServerMsg::DevinNotify { host, session, .. } => (host, None, Some(session.as_str())),
+        ServerMsg::PageNotify { host, .. } => (host, None, None),
         _ => return false,
     };
+    if machine_muted(host) { return true; }
     if !with(|st| st.org.sessions.iter().any(|m| m.host == *host && m.muted == Some(true))) { return false; }
     if pane.is_some() { reconcile(&registry().overview()); }
     with(|st| st.org.sessions.iter().any(|m| m.host == *host && m.muted == Some(true)

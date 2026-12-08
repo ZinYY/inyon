@@ -50,12 +50,14 @@ impl Subscriber for Client {
 fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
     if !matches!(msg, ServerMsg::Overview { .. } | ServerMsg::DevinStatus { .. }) { return None; }
     let org = organize::get();
-    let muted = |host: &str, pane: &str, conv: Option<&str>| org.sessions.iter().any(|m|
+    let machine_muted = |host: &str| org.muted_hosts.iter().flatten().any(|id| id == host);
+    let muted = |host: &str, pane: &str, conv: Option<&str>| machine_muted(host) || org.sessions.iter().any(|m|
         m.host == host && m.muted == Some(true) &&
         ((!pane.is_empty() && m.live && m.pane == pane) || conv.is_some_and(|id| m.conv.as_deref() == Some(id))));
     match msg {
         ServerMsg::Overview { hosts, organize } => {
             let mut hosts = hosts.clone();
+            hosts.retain(|h| !machine_muted(&h.config.id));
             for h in &mut hosts {
                 for s in &mut h.sessions { for w in &mut s.windows {
                     w.panes.retain(|p| !muted(&h.config.id, &p.id, p.agent.as_ref().and_then(|a| a.session_id.as_deref())));
@@ -64,7 +66,7 @@ fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
             Some(ServerMsg::Overview { hosts, organize: organize.clone() })
         }
         ServerMsg::DevinStatus { host, online, sessions } => Some(ServerMsg::DevinStatus {
-            host: host.clone(), online: *online,
+            host: host.clone(), online: *online && !machine_muted(host),
             sessions: sessions.iter().filter(|s| !muted(host, s.pane.as_deref().unwrap_or(""), Some(&s.id))).cloned().collect(),
         }),
         _ => None,

@@ -283,6 +283,7 @@ export function AgentBadges({ host, size = 18 }: { host: HostState; size?: numbe
 }
 
 export function MachinesTable({ hosts }: { hosts: HostState[] }) {
+  const mutedHosts = useStore((s) => s.organize.mutedHosts)
   const nav = useNavigate()
   // the table needs about 560px; the list takes over whenever the column is narrower than that
   // (a phone, or a tablet held upright with the sidebar open), so nothing scrolls sideways
@@ -298,6 +299,7 @@ export function MachinesTable({ hosts }: { hosts: HostState[] }) {
               <div className="flex items-center gap-2">
                 <span className="truncate text-[14px] font-medium">{h.config.name}</span>
                 <AgentBadges host={h} size={15} />
+                {mutedHosts?.includes(h.config.id) && <VolumeX className="ml-auto size-3.5 shrink-0 text-fg-3" aria-label="Machine muted" />}
               </div>
               <div className="truncate font-mono text-[12px] text-fg-3">
                 {/* the response time is on the machine's page; here it would push the counts off a phone */}
@@ -329,7 +331,7 @@ export function MachinesTable({ hosts }: { hosts: HostState[] }) {
                     <Link to={`/machines/${encodeURIComponent(h.config.id)}`} className="flex items-center gap-2.5">
                       <HostDot status={h.status} />
                       <div className="min-w-0">
-                        <div className="font-medium">{h.config.name}</div>
+                        <div className="flex items-center gap-2 font-medium">{h.config.name}{mutedHosts?.includes(h.config.id) && <VolumeX className="size-3.5 shrink-0 text-fg-3" aria-label="Machine muted" />}</div>
                         <div className="truncate font-mono text-[12px] text-fg-3">
                           {h.status === 'error' ? h.error : h.config.kind === 'local' ? `This hub${h.os ? ` · ${h.os}` : ''}` : sshAddress(h.config, hosts)}
                         </div>

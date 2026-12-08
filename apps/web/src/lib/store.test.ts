@@ -562,3 +562,26 @@ test('hub mute suppresses session and Devin notices and removes an existing toas
   expect(useStore.getState().toasts).toHaveLength(1)
   emit({ t: 'overview', hosts: [] })
 })
+
+test('machine mute suppresses online/offline, future sessions, pages and Devin while preserving individual mutes', () => {
+  const hosts = [host('box'), host('laptop')]
+  const organize = { v: 2, sessions: [{ id: 's', host: 'box', pane: '%1', live: true, seen: 1, muted: true }], projects: [], groups: [], spaces: [], mutedHosts: ['box'] }
+  emit({ t: 'notify', host: 'box', pane: '', kind: 'offline', title: 'Disconnected', body: '' })
+  expect(useStore.getState().toasts).toHaveLength(1)
+  emit({ t: 'overview', hosts, organize })
+  expect(useStore.getState().toasts).toHaveLength(0)
+  for (const kind of ['done', 'waiting', 'online', 'offline'] as const)
+    emit({ t: 'notify', host: 'box', pane: '%future', kind, title: 'San Diego', body: 'Ready' })
+  emit({ t: 'devin.notify', host: 'box', session: 'future', title: 'Devin', body: 'Ready' })
+  emit({ t: 'page.notify', host: 'box', slug: 'trip', title: 'San Diego', body: 'Ready' })
+  emit({ t: 'companion.reply', host: 'box', pane: '%future', id: 'machine-muted-reply', at: 1, text: 'Ready' })
+  expect(useStore.getState().toasts).toHaveLength(0)
+  emit({ t: 'notify', host: 'laptop', pane: '%2', kind: 'done', title: 'Other machine', body: '' })
+  expect(useStore.getState().toasts).toHaveLength(1)
+  emit({ t: 'overview', hosts, organize: { ...organize, mutedHosts: [] } })
+  emit({ t: 'notify', host: 'box', pane: '%1', kind: 'done', title: 'Still muted', body: '' })
+  expect(useStore.getState().toasts).toHaveLength(1)
+  emit({ t: 'notify', host: 'box', pane: '%future', kind: 'done', title: 'Unmuted', body: '' })
+  expect(useStore.getState().toasts).toHaveLength(2)
+  emit({ t: 'overview', hosts: [] })
+})

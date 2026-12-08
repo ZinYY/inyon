@@ -1132,7 +1132,7 @@ v: number, sessions: Array<SessionMark>, projects: Array<Project>, groups: Array
 /**
  * from version 2
  */
-sends?: Array<DelayedSend>, prompts?: Array<SavedPrompt>, sleep?: Array<SleepRule>, };
+sends?: Array<DelayedSend>, prompts?: Array<SavedPrompt>, sleep?: Array<SleepRule>, mutedHosts?: Array<string>, };
 
 /**
  * Passive native Devin activity, independent of App/CLI ownership.
@@ -1199,12 +1199,12 @@ export type QueueKind = "held" | "send" | "agent";
  * stream has `sessions`, `projects`, `groups`, `spaces`, `sends` and `prompts` (each keyed by
  * `id`) and `sleep` (keyed by `scope`); the pages stream has `pages` (keyed by [`page_key`]).
  */
-export type Rows = { hosts?: Array<HostState>, items?: Array<ChatItem>, live?: Array<LiveItem>, queue?: Array<QueuedMsg>, sessions?: Array<SessionMark>, projects?: Array<Project>, groups?: Array<ProjectGroup>, spaces?: Array<Space>, sends?: Array<DelayedSend>, prompts?: Array<SavedPrompt>, sleep?: Array<SleepRule>, pages?: Array<PageEntry>, };
+export type Rows = { hosts?: Array<HostState>, items?: Array<ChatItem>, live?: Array<LiveItem>, queue?: Array<QueuedMsg>, sessions?: Array<SessionMark>, projects?: Array<Project>, groups?: Array<ProjectGroup>, spaces?: Array<Space>, sends?: Array<DelayedSend>, prompts?: Array<SavedPrompt>, sleep?: Array<SleepRule>, pages?: Array<PageEntry>, mutedHosts?: Array<string>, };
 
 /**
  * Row keys, by collection, for `remove`.
  */
-export type Keys = { hosts?: Array<string>, items?: Array<number>, live?: Array<string>, queue?: Array<string>, sessions?: Array<string>, projects?: Array<string>, groups?: Array<string>, spaces?: Array<string>, sends?: Array<string>, prompts?: Array<string>, sleep?: Array<string>, pages?: Array<string>, };
+export type Keys = { hosts?: Array<string>, items?: Array<number>, live?: Array<string>, queue?: Array<string>, sessions?: Array<string>, projects?: Array<string>, groups?: Array<string>, spaces?: Array<string>, sends?: Array<string>, prompts?: Array<string>, sleep?: Array<string>, pages?: Array<string>, mutedHosts?: Array<string>, };
 
 /**
  * The unsent message for a pane, shared by every device and the terminal's input box.

@@ -15,7 +15,7 @@ import { endSession } from '../lib/end.ts'
 import { appHref } from '../lib/base.ts'
 import { isPhone } from '../lib/phone.ts'
 import { api } from '../lib/api.ts'
-import { canOrganize, canSchedule, toast } from '../lib/store.ts'
+import { canOrganize, canSchedule, machineMuted, toast } from '../lib/store.ts'
 
 /**
  * What can be done to a session or a machine from wherever it's listed: the ⋯ menus and the
@@ -92,11 +92,13 @@ export function tmuxSessionMenu(r: PaneRef): MenuItem[] {
 /** A machine (or a phone's computer). */
 export function machineMenu(h: HostState, nav: NavigateFunction): MenuItem[] {
   const href = `/machines/${encodeURIComponent(h.config.id)}`
+  const muted = machineMuted(h.config.id)
   const paired = !(h.config.kind === 'node' && !h.config.pairedAt)
   return clean([
     { key: 'open', label: 'Open', icon: <Server className="size-4" />, onSelect: () => nav(href) },
     paired && h.status === 'online' && { key: 'new', label: 'New session', icon: <Plus className="size-4" />, onSelect: () => openActionSheet({ kind: 'new', hostId: h.config.id }) },
     newTab(href),
+    canOrganize(h.config.id) && { key: muted ? 'unmute' : 'mute', label: muted ? 'Unmute' : 'Mute', icon: muted ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />, onSelect: () => { void api.muteMachine(h.config.id, !muted).catch((e) => toast({ title: 'Could not change mute', body: (e as Error).message, tone: 'error' })) } },
     paired && { key: 'temp', label: 'Temp files', icon: <FolderOpen className="size-4" />, onSelect: () => nav(`/temp/${encodeURIComponent(h.config.id)}`) },
     { key: 'rename', label: h.config.kind === 'ssh' ? 'Edit…' : 'Rename…', icon: <Pencil className="size-4" />, separated: true, onSelect: () => openActionSheet({ kind: 'edit', host: h }) },
     h.nodeUpdate?.supported && h.nodeUpdate.state !== 'updating' && h.nodeUpdate.state !== 'updated' && h.status === 'online' && { key: 'update', label: `Update to inyon ${h.nodeUpdate.latest}`, icon: <Download className="size-4" />, onSelect: () => void updateMachine(h) },

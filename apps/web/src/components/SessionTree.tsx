@@ -26,6 +26,7 @@ export const TREE_SEARCH_FROM = 8
  * With one machine its level is left out.
  */
 export function SessionTree({ hosts }: { hosts: HostState[] }) {
+  const mutedHosts = useStore((s) => s.organize.mutedHosts)
   const loc = useLocation()
   const nav = useNavigate()
   const [q, setQ] = useState('')
@@ -93,6 +94,7 @@ export function SessionTree({ hosts }: { hosts: HostState[] }) {
               <>
                 <MachineIcon kind={machineKindOf(g.host)} size={15} className={clsx('shrink-0', g.host.status === 'online' ? 'text-fg-2' : 'text-fg-3')} />
                 <span className={clsx('truncate font-medium', g.host.status !== 'online' && 'text-fg-3')}>{g.host.config.name}</span>
+                {mutedHosts?.includes(g.host.config.id) && <VolumeX className="ml-auto size-3.5 shrink-0 text-fg-3" aria-label="Machine muted" />}
               </>
             }
             count={g.panes}

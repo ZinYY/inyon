@@ -94,6 +94,11 @@ impl Row for PageEntry {
     }
 }
 
+impl Row for String {
+    type Key = String;
+    fn key(&self) -> String { self.clone() }
+}
+
 impl Row for SleepRule {
     type Key = String;
     fn key(&self) -> String {
@@ -359,6 +364,7 @@ struct OrganizeBody {
     sends: Coll<DelayedSend>,
     prompts: Coll<SavedPrompt>,
     sleep: Coll<SleepRule>,
+    muted_hosts: Coll<String>,
 }
 
 /// A change to each of the organize stream's collections.
@@ -371,6 +377,7 @@ struct OrganizeOps {
     sends: Ops<DelayedSend>,
     prompts: Ops<SavedPrompt>,
     sleep: Ops<SleepRule>,
+    muted_hosts: Ops<String>,
 }
 
 impl OrganizeBody {
@@ -383,6 +390,7 @@ impl OrganizeBody {
             sends: Coll::new(gone),
             prompts: Coll::new(gone),
             sleep: Coll::new(gone),
+            muted_hosts: Coll::new(gone),
         }
     }
 
@@ -394,6 +402,7 @@ impl OrganizeBody {
         self.sends.restamp(seq);
         self.prompts.restamp(seq);
         self.sleep.restamp(seq);
+        self.muted_hosts.restamp(seq);
     }
 
     fn set(&mut self, org: Organize, seq: u64) -> OrganizeOps {
@@ -405,6 +414,7 @@ impl OrganizeBody {
             sends: self.sends.set(org.sends.unwrap_or_default(), seq),
             prompts: self.prompts.set(org.prompts.unwrap_or_default(), seq),
             sleep: self.sleep.set(org.sleep.unwrap_or_default(), seq),
+            muted_hosts: self.muted_hosts.set(org.muted_hosts.unwrap_or_default(), seq),
         }
     }
 
@@ -418,6 +428,7 @@ impl OrganizeBody {
             sends: self.sends.since(from)?,
             prompts: self.prompts.since(from)?,
             sleep: self.sleep.since(from)?,
+            muted_hosts: self.muted_hosts.since(from)?,
         })
     }
 
@@ -430,6 +441,7 @@ impl OrganizeBody {
             sends: Some(self.sends.values().cloned().collect()),
             prompts: Some(self.prompts.values().cloned().collect()),
             sleep: Some(self.sleep.values().cloned().collect()),
+            muted_hosts: Some(self.muted_hosts.values().cloned().collect()),
             ..Rows::default()
         }
     }
@@ -497,6 +509,7 @@ impl Change {
         put_ops(&mut rm.sends, &mut rp.sends, &mut ap.sends, o.sends);
         put_ops(&mut rm.prompts, &mut rp.prompts, &mut ap.prompts, o.prompts);
         put_ops(&mut rm.sleep, &mut rp.sleep, &mut ap.sleep, o.sleep);
+        put_ops(&mut rm.muted_hosts, &mut rp.muted_hosts, &mut ap.muted_hosts, o.muted_hosts);
     }
 
     fn into_delta(self, stream: &str, epoch: u64, from: u64, seq: u64) -> Delta {

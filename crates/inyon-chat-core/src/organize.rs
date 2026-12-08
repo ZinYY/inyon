@@ -195,6 +195,7 @@ pub fn snooze_until(p: SnoozeFor, now: u64, offset_min: i32) -> u64 {
 
 /// A paired hub's organize with its machines renamed as the app names them (`hub:<id>/<machine>`).
 pub fn rename_hosts(org: &mut Organize, name: impl Fn(&str) -> String) {
+    for host in org.muted_hosts.iter_mut().flatten() { *host = name(host); }
     for m in &mut org.sessions {
         m.host = name(&m.host);
     }
@@ -221,7 +222,9 @@ pub fn merge<'o>(parts: impl IntoIterator<Item = &'o Organize>) -> Organize {
         out.spaces.extend(o.spaces.iter().cloned());
         out.sends.get_or_insert_with(Vec::new).extend(o.sends.iter().flatten().cloned());
         out.prompts.get_or_insert_with(Vec::new).extend(o.prompts.iter().flatten().cloned());
+        out.muted_hosts.get_or_insert_with(Vec::new).extend(o.muted_hosts.iter().flatten().cloned());
     }
+    out.muted_hosts = out.muted_hosts.filter(|l| !l.is_empty());
     out.sends = out.sends.filter(|l| !l.is_empty());
     out.prompts = out.prompts.filter(|l| !l.is_empty());
     out

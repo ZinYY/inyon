@@ -117,3 +117,17 @@ test('muted sidebar rows keep their status and expose Unmute on right click', as
   expect(api.organize).toHaveBeenCalledWith('box', '%0', { muted: false })
   emit({ t: 'overview', hosts: [] })
 })
+
+test('machine sidebar heading has its own mute menu and icon while keeping sessions readable', async () => {
+  const hosts = [machine('box', ['San Diego']), machine('laptop', ['Balboa Park'])]
+  const organize = { v: 2, sessions: [], projects: [], groups: [], spaces: [], mutedHosts: ['box'] }
+  emit({ t: 'overview', hosts, organize })
+  await render(<MemoryRouter><SessionTree hosts={hosts} /><ContextMenuHost /></MemoryRouter>)
+  const row = screen.getByRole('button', { name: /box/ })
+  expect(within(row).getByLabelText('Machine muted')).toBeTruthy()
+  expect(screen.getByRole('link', { name: /San Diego/ })).toBeTruthy()
+  fireEvent.contextMenu(row, { clientX: 20, clientY: 20 })
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Unmute' }))
+  expect(api.muteMachine).toHaveBeenLastCalledWith('box', false)
+  emit({ t: 'overview', hosts: [] })
+})

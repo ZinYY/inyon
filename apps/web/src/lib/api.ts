@@ -398,6 +398,7 @@ export const api = {
   sendNow: (host: string, id: string) => request<{ pane: string }>('POST', `${h(host)}/sends/${encodeURIComponent(id)}/now`),
   cancelSend: (host: string, id: string) => request('DELETE', `${h(host)}/sends/${encodeURIComponent(id)}`),
   /** puts this hub's idle agents to sleep after `minutes`; null turns it off */
+  muteMachine: (host: string, muted: boolean) => request('PUT', `${h(host)}/mute`, { muted }),
   setSleep: (minutes: number | null, scope = 'all') => request<SleepRule[]>('PUT', '/api/organize/sleep', { scope, minutes }),
   /** renames the tmux session itself (`session` is tmux's id, `$52`); answers the name tmux took (from 0.22) */
   renameTmuxSession: (host: string, session: string, name: string) =>

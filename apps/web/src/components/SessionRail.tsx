@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
-import { Link, NavLink, useLocation } from 'react-router-dom'
-import { LayoutGrid, Monitor, PanelsTopLeft, Plus, Search, Settings } from 'lucide-react'
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
+import { VolumeX, LayoutGrid, Monitor, PanelsTopLeft, Plus, Search, Settings } from 'lucide-react'
 import clsx from 'clsx'
 import { isBusy } from '@inyon/protocol'
 import { useStore } from '../lib/store.ts'
@@ -8,6 +8,8 @@ import { allPanes, paneHref, paneTitle, terminalName } from '../lib/overview.ts'
 import { AgentLogo } from '../lib/skin.tsx'
 import { MachineIcon, machineKindOf } from './ui/MachineIcon.tsx'
 import { StateDot, shownState } from './ui/status.tsx'
+import { machineMenu } from './menus.tsx'
+import { contextMenu } from './ui/ContextMenu.tsx'
 import { Logo } from './AppShell.tsx'
 
 const iconClass = (active = false) => clsx('relative flex size-10 shrink-0 items-center justify-center rounded-xl transition-colors', active ? 'bg-elev text-fg shadow-card ring-1 ring-line' : 'text-fg-3 hover:bg-hover hover:text-fg')
@@ -15,6 +17,8 @@ const iconClass = (active = false) => clsx('relative flex size-10 shrink-0 items
 /** A narrow desktop navigation rail. All sessions remain reachable, even in folded tree groups. */
 export function SessionRail({ onExpand, onNew, onSearch }: { onExpand: () => void; onNew: () => void; onSearch: () => void }) {
   const hosts = useStore((s) => s.hosts)
+  const mutedHosts = useStore((s) => s.organize.mutedHosts)
+  const nav = useNavigate()
   const loc = useLocation()
   return <aside aria-label="Collapsed sidebar" className="pt-safe hidden w-16 shrink-0 flex-col items-center border-r border-line bg-sidebar md:flex">
     <div className="flex h-[60px] shrink-0 items-center">
@@ -26,8 +30,9 @@ export function SessionRail({ onExpand, onNew, onSearch }: { onExpand: () => voi
     <nav aria-label="Computers and sessions" className="min-h-0 w-full flex-1 overflow-y-auto px-3 pb-3">
       {hosts.map((host) => <Fragment key={host.config.id}>
         <div className="mt-3 border-t border-line pt-2">
-          <NavLink to={`/machines/${encodeURIComponent(host.config.id)}`} aria-label={host.config.name} title={`${host.config.name} · ${host.status}`} className={({ isActive }) => iconClass(isActive)}>
+          <NavLink {...contextMenu(() => machineMenu(host, nav))} to={`/machines/${encodeURIComponent(host.config.id)}`} aria-label={host.config.name} title={`${host.config.name} · ${host.status}`} className={({ isActive }) => iconClass(isActive)}>
             <MachineIcon kind={machineKindOf(host)} size={20} />
+            {mutedHosts?.includes(host.config.id) && <VolumeX className="absolute right-0 top-0 size-3 rounded bg-sidebar text-fg-3" aria-label="Machine muted" />}
             <span className={clsx('absolute right-1.5 bottom-1.5 size-1.5 rounded-full', host.status === 'online' ? 'bg-ok' : 'bg-fg-3')} />
           </NavLink>
         </div>

@@ -304,3 +304,82 @@ fn mute_is_hub_owned_filters_all_notice_delivery_and_native_status_but_not_web_o
         close_client(&nc);close_client(&wc);
     });
 }
+
+#[test]
+fn machine_mute_covers_every_channel_future_sessions_offline_hosts_and_preserves_session_marks() {
+    crate::test_util::block(async {
+        let r = setup();
+        ask(&r, "PATCH", "/api/hosts/h/panes/7/organize", json!({"muted":true})).await;
+        let web = Rc::new(RefCell::new(Vec::<ServerMsg>::new()));
+        let g = web.clone(); let wc = new_client(move |m| g.borrow_mut().push(m.clone()));
+        add_client(&wc); client_message(&wc, r#"{"t":"sub.overview"}"#);
+        let native = Rc::new(RefCell::new(Vec::<ServerMsg>::new()));
+        let g = native.clone(); let nc = new_client(move |m| g.borrow_mut().push(m.clone()));
+        add_client(&nc); crate::clients::mark_monitor(&nc);
+        client_message(&nc, r#"{"t":"quiet","on":true}"#);
+        client_message(&nc, r#"{"t":"sub.overview"}"#);
+        client_message(&nc, r#"{"t":"sub.notifications"}"#);
+        let push = Rc::new(RefCell::new(Vec::<ServerMsg>::new()));
+        let g = push.clone(); crate::clients::on_notice(move |m| g.borrow_mut().push(m.clone()));
+        assert_eq!(ask(&r, "PUT", "/api/hosts/h/mute", json!({"muted":"true"})).await.0, 400);
+        assert_eq!(ask(&r, "PUT", "/api/hosts/missing/mute", json!({"muted":true})).await.0, 404);
+        assert_eq!(ask(&r, "PUT", "/api/hosts/h/mute", json!({"muted":true})).await.0, 200);
+        let has_host = |messages: &Rc<RefCell<Vec<ServerMsg>>>| messages.borrow().iter().rev().find_map(|m| match m {
+            ServerMsg::Overview {hosts,..} => Some(hosts.iter().any(|h|h.config.id=="h")), _=>None,
+        }).unwrap();
+        assert!(has_host(&web), "the browser can still read and control a muted machine");
+        assert!(!has_host(&native), "no activity or waiting count leaks to the capsule");
+        organize::reset(); assert!(organize::machine_muted("h"), "persists through restart");
+        assert_eq!(organize::get().sessions[0].muted,Some(true));
+        let (_, cursor, _) = crate::notifications::resume(None);
+        let mut events: Vec<ServerMsg> = ["done","waiting","online","offline"].iter().map(|kind|
+            serde_json::from_value(json!({"t":"notify","host":"h","pane":if *kind=="done" || *kind=="waiting" {"%future"} else {""},"kind":kind,"title":"San Diego","body":"Balboa Park"})).unwrap()).collect();
+        events.extend([
+            serde_json::from_value(json!({"t":"page.notify","host":"h","slug":"trip","title":"San Diego","body":"Ready"})).unwrap(),
+            serde_json::from_value(json!({"t":"devin.notify","host":"h","session":"future-devin","title":"Devin","body":"Ready"})).unwrap(),
+            serde_json::from_value(json!({"t":"companion.reply","host":"h","pane":"%future","id":"reply","at":1,"text":"Ready"})).unwrap(),
+        ]);
+        web.borrow_mut().clear(); native.borrow_mut().clear(); push.borrow_mut().clear();
+        for e in &events {
+            assert!(organize::notification_muted(e));
+            crate::clients::announce(e);
+            assert!(crate::notifications::record(e).is_none());
+            assert!(!crate::notifications::replayable(e,&[machine()]));
+        }
+        assert!(web.borrow().is_empty()); assert!(native.borrow().is_empty()); assert!(push.borrow().is_empty());
+        let status: ServerMsg=serde_json::from_value(json!({"t":"devin.status","host":"h","online":true,"sessions":[{"id":"future-devin","title":"San Diego","state":"working","updated":1}]})).unwrap();
+        crate::clients::announce(&status);
+        match native.borrow().last().unwrap() { ServerMsg::DevinStatus{online,sessions,..}=> {assert!(!online);assert!(sessions.is_empty());}, _=>panic!() }
+        match web.borrow().last().unwrap() { ServerMsg::DevinStatus{online,sessions,..}=> {assert!(*online);assert_eq!(sessions.len(),1);}, _=>panic!() }
+        // No SSH request is needed, including when the muted machine is offline.
+        registry().get("h").unwrap().borrow_mut().state.status=inyon_protocol::HostStatus::Error;
+        assert_eq!(ask(&r,"PUT","/api/hosts/h/mute",json!({"muted":false})).await.0,200);
+        assert!(!organize::machine_muted("h"));
+        assert_eq!(organize::get().sessions[0].muted,Some(true),"unmute must not erase individual mute");
+        assert!(has_host(&native));
+        assert!(crate::notifications::resume(Some(&cursor)).0.is_empty(),"no replay of the muted interval");
+        for e in &events { assert!(!organize::notification_muted(e)); }
+        close_client(&nc); close_client(&wc);
+    });
+}
+
+#[test]
+fn machine_mute_round_trips_v2_snapshot_and_delta() {
+    crate::test_util::block(async {
+        let r=setup();
+        ask(&r,"PUT","/api/hosts/h/mute",json!({"muted":true})).await;
+        let got=Rc::new(RefCell::new(Vec::<Wire>::new()));
+        let g=got.clone(); let c=new_client2(move |w|g.borrow_mut().push(w)); add_client(&c);
+        client_message2(&c,r#"{"t":"sub","stream":"organize"}"#);
+        let mut view=Organize2::default();
+        for f in frames(&got) {view.apply(&f);}
+        assert_eq!(view.org.muted_hosts,Some(vec!["h".into()]));
+        for muted in [false,true] {
+            ask(&r,"PUT","/api/hosts/h/mute",json!({"muted":muted})).await;
+            let f=frames(&got); assert!(matches!(f[..],[ServerMsg2::Delta(_)]),"{f:?}");
+            view.apply(&f[0]); assert_eq!(view.org.muted_hosts,muted.then(||vec!["h".into()]));
+        }
+        let wire=serde_json::to_value(&view.org).unwrap(); assert_eq!(wire["mutedHosts"],json!(["h"]));
+        close_client(&c);
+    });
+}

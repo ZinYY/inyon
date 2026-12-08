@@ -342,8 +342,10 @@ function onMessage(m: Tagged) {
   }
 }
 
+export const machineMuted = (host: string) => useStore.getState().organize.mutedHosts?.includes(host) ?? false
+
 export function sessionMuted(host: string, pane?: string, conv?: string) {
-  return useStore.getState().organize.sessions.some((m) => m.host === host && m.muted &&
+  return machineMuted(host) || useStore.getState().organize.sessions.some((m) => m.host === host && m.muted &&
     ((!!pane && m.live && m.pane === pane) || (!!conv && m.conv === conv)))
 }
 
@@ -365,7 +367,19 @@ useStore.subscribe((state, previous) => {
       hrefs.add(`/m/${encodeURIComponent(m.host)}/devin/${encodeURIComponent(m.conv)}`)
     }
   }
-  const toasts = state.toasts.filter((t) => !t.href || !hrefs.has(t.href))
+  const mutedHosts = state.organize.mutedHosts ?? []
+  const mutedHref = (href: string) => mutedHosts.some((host) => {
+    const id = encodeURIComponent(host)
+    return href === `/machines/${id}` || href.startsWith(`/m/${id}/`) || href.startsWith(`/pages/${id}/`)
+  })
+  for (const host of mutedHosts) {
+    const tags = new Set([notifyTag(host)])
+    for (const tag of asking.keys()) if (tag.startsWith(`${host}:`)) { asking.delete(tag); tags.add(tag) }
+    for (const h of state.hosts.filter((h) => h.config.id === host))
+      for (const s of h.sessions) for (const w of s.windows) for (const p of w.panes) tags.add(notifyTag(host, p.id))
+    for (const tag of tags) { void closeBrowserNotification(tag); if (isNative()) void clearNativeNotification(tag) }
+  }
+  const toasts = state.toasts.filter((t) => !t.href || (!hrefs.has(t.href) && !mutedHref(t.href)))
   if (toasts.length !== state.toasts.length) useStore.setState({ toasts })
 })
 
@@ -483,7 +497,7 @@ export const notifyTag = (host: string, pane?: string) => (pane ? `${host}:${pan
 function notify(m: Extract<ServerMsg, { t: 'notify' }>) {
   const { settings } = useStore.getState()
   const machine = m.kind === 'offline' || m.kind === 'online'
-  if (!machine && sessionMuted(m.host, m.pane)) return
+  if (sessionMuted(m.host, machine ? undefined : m.pane)) return
   const href = machine ? `/machines/${encodeURIComponent(m.host)}` : `/m/${encodeURIComponent(m.host)}/p/${m.pane.replace(/^%/, '')}`
   if (!machine) {
     const kind = m.kind as ActivityEvent['kind']
@@ -523,7 +537,7 @@ function notify(m: Extract<ServerMsg, { t: 'notify' }>) {
  * One per page; the next replaces it.
  */
 function pageNotify(m: Extract<ServerMsg, { t: 'page.notify' }>) {
-  if (!useStore.getState().settings.notifyPages) return
+  if (machineMuted(m.host) || !useStore.getState().settings.notifyPages) return
   const href = `/pages/${encodeURIComponent(m.host)}/${m.slug}`
   const tag = `page:${m.host}/${m.slug}`
   if (document.visibilityState === 'visible') toast({ title: m.title, body: m.body, tone: 'success', href })

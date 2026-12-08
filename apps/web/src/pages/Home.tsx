@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { Link } from 'react-router-dom'
-import { ChevronRight, Pin, Plug, Plus, Search, WifiOff } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { MoreHorizontal, VolumeX, ChevronRight, Pin, Plug, Plus, Search, WifiOff } from 'lucide-react'
 import { useStore } from '../lib/store.ts'
 import { agentPanes, allPanes, loadOverviewFilter, saveOverviewFilter, type OverviewFilter, type PaneRef } from '../lib/overview.ts'
 import { nextWake, sortPanes } from '../lib/organize.ts'
 import { ActivityFeed, DevinLibraryCard, LimitsCard, MachinesTable, SessionCard } from '../components/Overview.tsx'
 import { Logo, useOpenSidebar } from '../components/AppShell.tsx'
-import { Button, Empty, Segmented, SectionLabel } from '../components/ui/primitives.tsx'
+import { Menu, Button, Empty, Segmented, SectionLabel } from '../components/ui/primitives.tsx'
+import { machineMenu } from '../components/menus.tsx'
+import { contextMenu } from '../components/ui/ContextMenu.tsx'
 import { api } from '../lib/api.ts'
 import { INTEGRATION_TEXT } from '../components/session/IntegrationNote.tsx'
 import { toast } from '../lib/store.ts'
@@ -39,6 +41,7 @@ const SEARCH_FROM = 6
 const busy = (a: AgentPaneInfo) => isBusy(a)
 
 export function Home() {
+  const nav = useNavigate()
   const openSidebar = useOpenSidebar()
   const hosts = useStore((s) => s.hosts)
   const loaded = useStore((s) => s.hostsLoaded)
@@ -297,13 +300,23 @@ export function Home() {
                         const open = !!q || !homeFolded.has(g.key)
                         return (
                           <div key={g.key}>
-                            <button type="button" onClick={() => toggle(g.key)} aria-expanded={open} className="-mx-2 flex h-10 w-[calc(100%+1rem)] items-center gap-2 rounded-full px-2 text-left hover:bg-hover/60">
-                              <ChevronRight className={clsx('size-4 shrink-0 text-fg-3 transition-transform', open && 'rotate-90')} />
-                              <MachineIcon kind={machineKindOf(g.host)} size={16} className={clsx('shrink-0', g.host.status === 'online' ? 'text-fg-2' : 'text-fg-3')} />
-                              <span className={clsx('truncate text-[14px] font-medium', g.host.status !== 'online' && 'text-fg-2')}>{g.host.config.name}</span>
-                              {g.host.status !== 'online' && <span className="shrink-0 text-[12px] text-fg-3">{g.host.status === 'error' ? 'Offline' : 'Connecting'}</span>}
-                              <span className="tabular ml-auto shrink-0 font-mono text-[12px] text-fg-3">{g.panes}</span>
-                            </button>
+                            <div className="-mx-2 flex items-center gap-1" {...contextMenu(() => machineMenu(g.host, nav))}>
+                              <button type="button" onClick={() => toggle(g.key)} aria-expanded={open} className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full px-2 text-left hover:bg-hover/60">
+                                <ChevronRight className={clsx('size-4 shrink-0 text-fg-3 transition-transform', open && 'rotate-90')} />
+                                <MachineIcon kind={machineKindOf(g.host)} size={16} className={clsx('shrink-0', g.host.status === 'online' ? 'text-fg-2' : 'text-fg-3')} />
+                                <span className={clsx('truncate text-[14px] font-medium', g.host.status !== 'online' && 'text-fg-2')}>{g.host.config.name}</span>
+                                {g.host.status !== 'online' && <span className="shrink-0 text-[12px] text-fg-3">{g.host.status === 'error' ? 'Offline' : 'Connecting'}</span>}
+                                <span className="ml-auto flex shrink-0 items-center gap-2">
+                                  {organize.mutedHosts?.includes(g.host.config.id) && <VolumeX className="size-3.5 text-fg-3" aria-label="Machine muted" />}
+                                  <span className="tabular font-mono text-[12px] text-fg-3">{g.panes}</span>
+                                </span>
+                              </button>
+                              <Menu name={`Actions for ${g.host.config.name}`} align="end" width={220} items={machineMenu(g.host, nav)} trigger={({ toggle, ref, open }) => (
+                                <button type="button" ref={ref} onClick={toggle} aria-label={`Actions for ${g.host.config.name}`} aria-expanded={open} className="flex size-8 shrink-0 items-center justify-center rounded-full text-fg-3 hover:bg-hover hover:text-fg">
+                                  <MoreHorizontal className="size-4" />
+                                </button>
+                              )} />
+                            </div>
                             <div hidden={!open}>
                               <div inert={!open}>
                                 <AnimatedList

@@ -860,6 +860,7 @@ export interface Organize {
   sends?: DelayedSend[]
   prompts?: SavedPrompt[]
   sleep?: SleepRule[]
+  mutedHosts?: string[]
 }
 
 export interface DevinActivity {

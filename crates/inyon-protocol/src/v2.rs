@@ -131,6 +131,8 @@ pub struct Rows {
     pub prompts: Option<Vec<SavedPrompt>>,
     pub sleep: Option<Vec<SleepRule>>,
     pub pages: Option<Vec<PageEntry>>,
+    #[serde(rename = "mutedHosts")]
+    pub muted_hosts: Option<Vec<String>>,
 }
 
 /// Row keys, by collection, for `remove`.
@@ -150,6 +152,8 @@ pub struct Keys {
     pub prompts: Option<Vec<String>>,
     pub sleep: Option<Vec<String>>,
     pub pages: Option<Vec<String>>,
+    #[serde(rename = "mutedHosts")]
+    pub muted_hosts: Option<Vec<String>>,
 }
 
 /// The unsent message for a pane, shared by every device and the terminal's input box.

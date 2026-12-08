@@ -33,6 +33,13 @@ fn send_on(r: &Req) -> HubResult<String> {
 pub fn add(routes: &mut Routes) {
     use Method as M;
     guarded(routes, "/api/organize", vec![(M::GET, h(|_r| async { Ok(json_of(&organize::current())) }))]);
+    guarded(routes, "/api/hosts/:id/mute", vec![(M::PUT, h(|mut r| async move {
+        let b = body(&mut r).await?;
+        let muted = b.get("muted").and_then(Value::as_bool)
+            .ok_or_else(|| inyon_core::hosts::http_error::http(400, "muted must be a boolean"))?;
+        organize::mute_machine(&r.param("id"), muted)?;
+        Ok(ok())
+    }))]);
     guarded(
         routes,
         "/api/hosts/:id/panes/:pane/organize",

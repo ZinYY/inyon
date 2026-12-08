@@ -255,6 +255,8 @@ pub struct Organize {
     pub sends: Option<Vec<DelayedSend>>,
     pub prompts: Option<Vec<SavedPrompt>>,
     pub sleep: Option<Vec<SleepRule>>,
+    #[serde(rename = "mutedHosts")]
+    pub muted_hosts: Option<Vec<String>>,
 }
 
 /// JavaScript's `s.length`: what the limits count.

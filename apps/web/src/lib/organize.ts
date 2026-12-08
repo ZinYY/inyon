@@ -14,6 +14,7 @@ export const NO_ORGANIZE: Organize = { v: 0, sessions: [], projects: [], groups:
 export function renameOrganize(o: Organize, name: (id: string) => string): Organize {
   return {
     ...o,
+    ...(o.mutedHosts && { mutedHosts: o.mutedHosts.map(name) }),
     sessions: (o.sessions ?? []).map((m) => ({ ...m, host: name(m.host) })),
     ...(o.sends && { sends: o.sends.map((s) => ({ ...s, host: name(s.host) })) }),
     projects: (o.projects ?? []).map((p) => ({ ...p, roots: (p.roots ?? []).map((r) => ({ ...r, host: name(r.host) })) })),
@@ -32,6 +33,7 @@ export function mergeOrganize(list: (Organize | undefined)[]): Organize {
     groups: all.flatMap((o) => o.groups ?? []),
     spaces: all.flatMap((o) => o.spaces ?? []),
     ...(sends.length && { sends }),
+    mutedHosts: all.flatMap((o) => o.mutedHosts ?? []),
   }
 }
 
