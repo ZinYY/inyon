@@ -696,6 +696,48 @@ fn antigravity_resume_drops_the_previous_turn_without_a_completion_alert() {
 }
 
 #[test]
+fn agy_background_footer_holds_completion_until_tasks_and_followup_turn_finish() {
+    run(|| async {
+        const ID: &str = "agy-background-handoff";
+        let mut state = one_pane(ID, "working", None);
+        state.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().kind = AgentKind::Antigravity;
+        let rt = runtime(ID, state);
+        let host = rt.borrow().host.clone();
+        let (got, off) = notifications(ID);
+        let me = registry();
+        let grace = me.done_grace.get();
+        me.done_grace.set(20);
+        let screen_step = |count: usize| {
+            let prev = rt.borrow().state.clone();
+            let was = first_agent(&prev);
+            let mut pane = prev.sessions[0].windows[0].panes[0].clone();
+            let footer = if count == 0 { String::new() } else { format!(" · {count} task(s) · /tasks") };
+            let lines: Vec<String> = format!("Route check ready.\n────────────────────\n>\n────────────────────\n? for shortcuts    Orchestrator · Gemini 4 Neon · high{footer}").lines().map(str::to_owned).collect();
+            let sc = crate::claude::screen::parse_screen(&lines, Some(200), AgentKind::Antigravity);
+            apply_screen(&mut pane, sc, &host, &lines, None, Some(&was), None);
+            rt.borrow_mut().state.sessions[0].windows[0].panes[0] = pane;
+            me.diff_notify(&rt, &prev);
+        };
+        screen_step(2);
+        assert_eq!(first_agent(&rt.borrow().state).background.as_deref(), Some("2 background tasks"));
+        assert!(got.borrow().is_empty());
+        screen_step(1);
+        assert!(got.borrow().is_empty());
+        screen_step(0);
+        assert!(got.borrow().is_empty(), "background completion needs a handoff grace");
+        let prev = rt.borrow().state.clone();
+        rt.borrow_mut().state.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().state = AgentState::Working;
+        me.diff_notify(&rt, &prev);
+        wait(40).await;
+        assert!(got.borrow().is_empty(), "the followup turn cancels premature completion");
+        screen_step(0);
+        assert_eq!(*got.borrow(), ["done"]);
+        me.done_grace.set(grace);
+        off();
+    });
+}
+
+#[test]
 fn antigravity_navigation_is_not_an_approval_notification() {
     run(|| async {
         let b = ModeBox::new();

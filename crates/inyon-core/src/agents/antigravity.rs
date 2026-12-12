@@ -194,6 +194,9 @@ impl AntigravityDoc {
         meta.goal = None;
         meta.tasks.clear();
         let mut calls: HashMap<String, ToolCall> = HashMap::new();
+        // Native schedule tasks finish by delivering their message, or are canceled
+        // when their named condition finishes. They do not emit shell exit notices.
+        let mut timers: HashMap<String, Option<String>> = HashMap::new();
         let mut turn_started = None;
         for (idx, step) in &self.steps {
             let s = Some(step);
@@ -286,9 +289,21 @@ impl AntigravityDoc {
             // notices agy injects for the model (restarts, reminders) are not tool output, but one
             // may say a background task finished
             if s.at("source").str() == Some("SYSTEM") || kind == Some("SYSTEM_MESSAGE") {
+                if let Some(sender) = re!(r"(?m)^\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=").captures(content) {
+                    for (id, condition) in &timers {
+                        let fired = id == &sender[1];
+                        let canceled = condition.as_deref().is_some_and(|c| c == "any" || c == &sender[1]);
+                        if fired || canceled {
+                            if let Some(t) = meta.tasks.get_mut(id).filter(|t| t.status == TaskStatus::Running) {
+                                t.status = if fired { TaskStatus::Completed } else { TaskStatus::Stopped };
+                                t.ended_at = Some(base.ts.clone());
+                            }
+                        }
+                    }
+                }
                 let done = re!(r#"Task id "([^"]+)" (finished|was cancel(?:l)?ed) with result:\s*([\s\S]*?)\s*(?:Log: \S+\s*)?<\/SYSTEM_MESSAGE>"#).captures(content);
                 if let Some(done) = done {
-                    if let Some(t) = meta.tasks.get_mut(&done[1]).filter(|t| t.status == TaskStatus::Running) {
+                    if let Some(t) = meta.tasks.get_mut(&done[1]) {
                         let canceled = &done[2] != "finished";
                         let code = re!(r"exited with code (-?\d+)").captures(&done[3]).map(|c| c[1].to_owned());
                         let failed = code.is_some_and(|c| !c.is_empty() && c != "0");
@@ -311,6 +326,9 @@ impl AntigravityDoc {
                         let task = bg[1].to_owned();
                         let input = calls.get(&id).map(|c| c.input.clone()).unwrap_or(Value::Null);
                         let input = Some(&input);
+                        if name == "schedule" && input.at("DurationSeconds").num().is_some() && input.at("CronExpression").str().is_none_or(str::is_empty) {
+                            timers.insert(task.clone(), input.at("TimerCondition").str().map(str::to_owned));
+                        }
                         let description = input
                             .at("description")
                             .present()
@@ -321,14 +339,14 @@ impl AntigravityDoc {
                             task.clone(),
                             BackgroundTask {
                                 id: task.clone(),
-                                r#type: TaskType::Shell,
+                                r#type: if name == "schedule" { TaskType::Other } else { TaskType::Shell },
                                 description,
                                 command: input.at("command").str().map(str::to_owned),
                                 output_file: re!(r"Task logs are available at: file:\/\/(\S+)").captures(content).map(|c| c[1].to_owned()),
-                                status: TaskStatus::Running,
+                                status: if s.at("inyon_task_completed_at").str().is_some() { TaskStatus::Completed } else { TaskStatus::Running },
                                 summary: None,
                                 started_at: Some(base.ts.clone()),
-                                ended_at: None,
+                                ended_at: s.at("inyon_task_completed_at").str().map(str::to_owned),
                             },
                         );
                         let short = task.rsplit('/').next().unwrap_or("");

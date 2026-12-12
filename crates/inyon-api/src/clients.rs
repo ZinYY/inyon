@@ -61,6 +61,11 @@ fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
             for h in &mut hosts {
                 for s in &mut h.sessions { for w in &mut s.windows {
                     w.panes.retain(|p| !muted(&h.config.id, &p.id, p.agent.as_ref().and_then(|a| a.session_id.as_deref())));
+                    for p in &mut w.panes {
+                        if let Some(a) = &mut p.agent {
+                            if agy_background_active(a) { a.state = inyon_protocol::AgentState::Working; }
+                        }
+                    }
                 } }
             }
             Some(ServerMsg::Overview { hosts, organize: organize.clone() })
@@ -71,6 +76,11 @@ fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
         }),
         _ => None,
     }
+}
+
+fn agy_background_active(a: &inyon_protocol::AgentPaneInfo) -> bool {
+    a.kind == inyon_protocol::AgentKind::Antigravity && a.state == inyon_protocol::AgentState::Idle
+        && a.background.as_deref().is_some_and(|s| !s.is_empty())
 }
 
 pub type ClientRef = Rc<Client>;
@@ -226,7 +236,7 @@ pub fn quiet_key(hosts: &[inyon_protocol::HostState]) -> String {
         k += &format!("{}={:?};", h.config.id, h.status);
         for p in h.sessions.iter().flat_map(|s| s.windows.iter()).flat_map(|w| w.panes.iter()) {
             if let Some(a) = &p.agent {
-                k += &format!("{}:{:?}:{:?},", p.id, a.kind, a.state);
+                k += &format!("{}:{:?}:{:?}:{},", p.id, a.kind, a.state, agy_background_active(a));
             }
         }
     }
@@ -687,6 +697,53 @@ mod tests {
         off.status = inyon_protocol::HostStatus::Error;
         assert_ne!(quiet_key(&[machine("working", "Reading")]), quiet_key(&[off]));
         assert_ne!(quiet_key(&[machine("working", "Reading")]), quiet_key(&[]));
+    }
+
+    #[test]
+    fn native_monitor_counts_agy_background_work_without_changing_web_or_waiting_state() {
+        crate::test_util::block(async {
+            let mut state = machine("idle", "");
+            let agent = &mut state.sessions[0].windows[0].panes[0].agent;
+            agent.as_mut().unwrap().kind = inyon_protocol::AgentKind::Antigravity;
+            let idle_key = quiet_key(&[state.clone()]);
+            state.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().background = Some("1 background task".into());
+            assert_ne!(idle_key, quiet_key(&[state.clone()]), "quiet monitors must hear background-only changes");
+            let msg = ServerMsg::Overview { hosts: vec![state.clone()], organize: None };
+            let projected = monitor_snapshot(&msg).unwrap();
+            assert_eq!(serde_json::to_value(&projected).unwrap()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]["agent"]["state"], "working");
+            assert_eq!(state.sessions[0].windows[0].panes[0].agent.as_ref().unwrap().state, inyon_protocol::AgentState::Idle);
+            state.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().state = inyon_protocol::AgentState::Waiting;
+            let projected = monitor_snapshot(&ServerMsg::Overview { hosts: vec![state], organize: None }).unwrap();
+            assert_eq!(serde_json::to_value(&projected).unwrap()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]["agent"]["state"], "waiting");
+        });
+    }
+
+    #[test]
+    fn quiet_monitor_receives_background_start_and_finish_without_a_main_state_change() {
+        crate::test_util::block(async {
+            listen();
+            let mut state = machine("idle", "");
+            state.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().kind = inyon_protocol::AgentKind::Antigravity;
+            let rt = Rc::new(RefCell::new(inyon_core::hosts::registry::HostRuntime::new(inyon_core::hosts::host::Host::new(state.config.clone()), state)));
+            rt.borrow_mut().hold_polls();
+            registry().insert_runtime("h", rt.clone());
+            let got = Rc::new(RefCell::new(Vec::new()));
+            let sink = got.clone();
+            let c = new_client(move |msg| { if let ServerMsg::Overview { hosts, .. } = msg {
+                sink.borrow_mut().push(hosts[0].sessions[0].windows[0].panes[0].agent.as_ref().unwrap().state);
+            } });
+            mark_monitor(&c);
+            client_message(&c, r#"{"t":"quiet","on":true}"#);
+            add(&c);
+            client_message(&c, r#"{"t":"sub.overview"}"#);
+            for background in [Some("1 background task"), None] {
+                rt.borrow_mut().state.sessions[0].windows[0].panes[0].agent.as_mut().unwrap().background = background.map(str::to_owned);
+                registry().emit_for_test(RegistryEvent::Overview);
+                inyon_core::platform::rt::sleep(400).await;
+            }
+            assert_eq!(*got.borrow(), [inyon_protocol::AgentState::Idle, inyon_protocol::AgentState::Working, inyon_protocol::AgentState::Idle]);
+            close_client(&c);
+        });
     }
 
     #[test]

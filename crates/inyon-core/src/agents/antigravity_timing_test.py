@@ -58,6 +58,23 @@ class TimingTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_completed_background_task_is_reconciled_without_rewriting_its_original_record(self):
+        self.database().close()
+        task = dict(self.record, type='GENERIC', status='RUNNING',
+                    content='Created At: now\nTool is running as a background task with task id: trip/task-3\n')
+        out = json.loads(decorate(json.dumps(task), self.path))
+        self.assertIn('inyon_task_completed_at', out)
+        self.assertEqual(out['status'], 'RUNNING')
+        self.assertEqual(out['content'], task['content'])
+        # CLEARED is a compaction state, not proof of a task's outcome.
+        conn = sqlite3.connect(self.path)
+        try:
+            for status in (2, 5, 99):
+                conn.execute('UPDATE steps SET status=?', (status,)); conn.commit()
+                self.assertEqual(decorate(json.dumps(task), self.path), json.dumps(task))
+        finally:
+            conn.close()
+
     def test_streaming_tools_and_users_do_not_query_database(self):
         with patch('antigravity_timing.completion', side_effect=AssertionError('unexpected query')):
             for extra in [dict(status='RUNNING'), dict(type='USER_INPUT'), dict(tool_calls=[{'name':'search_web'}]), dict(content='')]:

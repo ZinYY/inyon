@@ -272,6 +272,42 @@ mod antigravity_doc {
         assert_eq!(meta.tasks["conversation/task-2"].status, TaskStatus::Running);
     }
 
+    #[test]
+    fn schedule_messages_finish_one_shot_timers_and_cancel_only_matching_conditions() {
+        let mut doc = AntigravityDoc::new();
+        for (n, condition) in [(0, "none"), (1, "trip/shell"), (2, "trip/other"), (3, "any")] {
+            doc.apply(&json!({"step_index":n*2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"schedule","args":{"DurationSeconds":60,"TimerCondition":condition,"Prompt":"Check the San Diego route"}}]}));
+            doc.apply(&json!({"step_index":n*2+1,"type":"GENERIC","content":format!("Tool is running as a background task with task id: trip/timer-{n}\n")}));
+        }
+        doc.apply(&json!({"step_index":8,"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"t2","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=now sender=trip/timer-0 priority=HIGH content=Check the San Diego route\n</SYSTEM_MESSAGE>"}));
+        let mut meta = new_meta();
+        doc.items(&mut meta);
+        assert_eq!(meta.tasks["trip/timer-0"].status, TaskStatus::Completed);
+        assert_eq!(meta.tasks["trip/timer-1"].status, TaskStatus::Running);
+        assert_eq!(meta.tasks["trip/timer-3"].status, TaskStatus::Stopped);
+        doc.apply(&json!({"step_index":9,"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"t3","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=now sender=trip/shell priority=HIGH content=The route check is ready\n</SYSTEM_MESSAGE>"}));
+        for _ in 0..2 {
+            doc.items(&mut meta);
+            assert_eq!(meta.tasks["trip/timer-0"].status, TaskStatus::Completed);
+            assert_eq!(meta.tasks["trip/timer-1"].status, TaskStatus::Stopped);
+            assert_eq!(meta.tasks["trip/timer-2"].status, TaskStatus::Running);
+        }
+    }
+
+    #[test]
+    fn native_task_completion_repairs_history_but_retains_exit_failures_and_notices() {
+        let mut doc = AntigravityDoc::new();
+        doc.apply(&json!({"step_index":0,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{}}]}));
+        doc.apply(&json!({"step_index":1,"type":"GENERIC","inyon_task_completed_at":"t2","content":"Tool is running as a background task with task id: trip/shell\n"}));
+        let mut meta = new_meta();
+        doc.items(&mut meta);
+        assert_eq!(meta.tasks["trip/shell"].status, TaskStatus::Completed);
+        doc.apply(&json!({"step_index":2,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>Task id \"trip/shell\" finished with result:\nCommand exited with code 1.\n</SYSTEM_MESSAGE>"}));
+        let items = doc.items(&mut meta);
+        assert_eq!(meta.tasks["trip/shell"].status, TaskStatus::Failed);
+        assert_match(items.last().unwrap(), json!({"kind":"notice","subtype":"task"}));
+    }
+
     /// tool names map to the rows Inyon knows
     #[test]
     fn tool_names_map_to_the_rows_inyon_knows() {

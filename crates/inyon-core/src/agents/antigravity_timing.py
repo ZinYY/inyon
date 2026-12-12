@@ -1,6 +1,6 @@
 """Decorate completed agy log records with native step completion timestamps.
 
-Only reads a primary-key metadata row when a final reply arrives. No polling,
+Only reads a primary-key metadata row for final replies and background tasks. No polling,
 database copies, hooks, or persistent files; the existing tail supplies changes.
 """
 import datetime
@@ -77,11 +77,13 @@ def decorate(line, database):
         record = json.loads(line)
         if not isinstance(record, dict):
             return line
-        if record.get("type") != "PLANNER_RESPONSE" or record.get("status") != "DONE" or record.get("tool_calls") or not record.get("content", "").strip():
+        task = record.get("type") == "GENERIC" and record.get("content", "").startswith("Created At:") and "\nTool is running as a background task with task id: " in record.get("content", "")
+        reply = record.get("type") == "PLANNER_RESPONSE" and record.get("status") == "DONE" and not record.get("tool_calls") and record.get("content", "").strip()
+        if not task and not reply:
             return line
         ended = completion(database, record)
         if ended:
-            record["inyon_completed_at"] = ended
+            record["inyon_task_completed_at" if task else "inyon_completed_at"] = ended
             return json.dumps(record, ensure_ascii=False) + "\n"
     except (ValueError, TypeError, KeyError, IndexError, OSError, sqlite3.Error, OverflowError):
         pass  # Timing must never prevent reading a conversation.
