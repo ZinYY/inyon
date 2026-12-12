@@ -240,6 +240,53 @@ Still readable.`} />)
   expect(container.textContent).toContain('Still readable.')
 })
 
+test('multiline dollar equations close before subsequent prose, formulas and tables', async () => {
+  const { container } = render(<Markdown text={String.raw`Before.
+$$\lambda_t=\min\{1,t^{-1/3}\},\qquad
+q_t=\begin{cases}
+1/N, & H=0,\\[8pt]
+\frac{\sqrt{h}/H+\lambda_t/N}{1+\lambda_t}, & H>0.
+\end{cases}$$
+**After** with $t>0$.
+
+1. Bound:
+   $$\E[L] \le
+   \Reg_T(u)/T$$
+   Still in the list.
+
+| Route | Distance |
+| --- | --- |
+| San Diego | $d=vt$ |`} />)
+  await waitFor(() => expect(container.querySelectorAll('.katex')).toHaveLength(4))
+  expect(container.querySelector('.katex-error')).toBeNull()
+  expect(container.querySelectorAll('.katex-display')).toHaveLength(2)
+  expect(container.querySelector('strong')?.textContent).toBe('After')
+  expect(container.querySelector('li .katex-display')).not.toBeNull()
+  expect(container.querySelector('li')?.textContent).toContain('Still in the list.')
+  expect(container.querySelector('td .katex')).not.toBeNull()
+})
+
+test('multiline dollar normalization preserves code and completes streamed equations', async () => {
+  const formula = '$$x=1+\n2$$'
+  for (const literal of ['`' + formula + '`', '```tex\n' + formula + '\n```', '    $$x=1+\n    2$$', String.raw`\$\$x=1+` + '\n' + String.raw`2\$\$`]) {
+    expect(mathDelimiters(literal)).toBe(literal)
+  }
+  const { container, rerender } = render(<Markdown text={'$$x=1+\n2'} />)
+  rerender(<Markdown text={formula + '\n\n**Next**'} />)
+  await waitFor(() => expect(container.querySelectorAll('.katex-display')).toHaveLength(1))
+  expect(container.querySelector('.katex-error')).toBeNull()
+  expect(container.querySelector('strong')?.textContent).toBe('Next')
+})
+
+test('multiline display math retains quote containers and already standalone fences', async () => {
+  const standalone = '> $$\n> x=1+\n> 2\n> $$'
+  expect(mathDelimiters(standalone)).toBe(standalone)
+  const { container } = render(<Markdown text={'> $$x=1+\n> 2$$\n> **Next**'} />)
+  await waitFor(() => expect(container.querySelector('blockquote .katex-display')).not.toBeNull())
+  expect(container.querySelector('.katex-error')).toBeNull()
+  expect(container.querySelector('blockquote strong')?.textContent).toBe('Next')
+})
+
 
 test('expectation and regret macros render in inline, display and table math', async () => {
   const { container } = render(<Markdown text={String.raw`Expected loss $\E[L]$ and regret $\Reg_T(u)$.
