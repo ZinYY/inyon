@@ -138,7 +138,7 @@ describe('agent sessions', () => {
   test('Show brings the session that needs you into view and puts the focus on its answer', async () => {
     useStore.setState({ hosts: [host('box', { panes: [agentPane('%2', 'claude', { title: 'Write docs' }), asking('%3')] })] })
     await home()
-    expect(screen.getByText('1 session needs you.')).toBeTruthy()
+    expect(screen.getByText('1 session needs you: main (box).')).toBeTruthy()
     const into: Element[] = []
     const was = Element.prototype.scrollIntoView
     Element.prototype.scrollIntoView = function () { into.push(this) }
@@ -226,9 +226,9 @@ test('Overview attention counts ignore muted machines and sessions but cards kee
   const organize = { v: 2, sessions: [], projects: [], groups: [], spaces: [] }
   emit({ t: 'overview', hosts, organize })
   await home()
-  expect(screen.getByText('1 session needs you.')).toBeTruthy()
+  expect(screen.getByText('1 session needs you: main (laptop).')).toBeTruthy()
   await act(() => emit({ t: 'overview', hosts, organize: { ...organize, mutedHosts: ['laptop'] } }))
-  expect(screen.getByText('1 session is working.')).toBeTruthy()
+  expect(screen.getByText('1 session is working: main (box).')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Show' })).toBeNull()
   expect(screen.getByRole('link', { name: 'Pick a park' })).toBeTruthy()
   expect(document.querySelectorAll('[data-waiting]')).toHaveLength(0)
@@ -237,7 +237,25 @@ test('Overview attention counts ignore muted machines and sessions but cards kee
   expect(screen.getByText('All quiet. No unmuted sessions are active.')).toBeTruthy()
   expect(screen.getByRole('link', { name: 'San Diego walk' })).toBeTruthy()
   await act(() => emit({ t: 'overview', hosts, organize }))
-  expect(screen.getByText('1 session needs you.')).toBeTruthy()
+  expect(screen.getByText('1 session needs you: main (laptop).')).toBeTruthy()
   expect(document.querySelectorAll('[data-waiting]')).toHaveLength(1)
   await act(() => emit({ t: 'overview', hosts: [] }))
+})
+
+
+test('Overview names the working tmux and native conversations and updates names with mute', async () => {
+  const machine = host('mac', { config: { id: 'mac', name: 'Test Mac', kind: 'ssh' }, os: 'Darwin', panes: [agentPane('%1', 'codex', { title: 'A different chat title', agent: { kind: 'codex', pid: 1, state: 'working', sessionId: 'terminal' } })] })
+  machine.sessions[0]!.name = 'inyon'
+  const organize = { v: 2, sessions: [], projects: [], groups: [], spaces: [] }
+  emit({ t: 'overview', hosts: [machine], organize })
+  emit({ t: 'native.status', host: 'mac', online: true, sessions: [
+    { id: 'app', agent: 'devin', title: 'San Diego', state: 'working', updated: 1, pane: null, completion: null, body: null },
+    { id: 'terminal', agent: 'codex', title: 'San Diego', state: 'working', updated: 1, pane: '%1', completion: null, body: null },
+  ] })
+  await home()
+  expect(screen.getByText('2 sessions are working: inyon (Test Mac), Devin (Test Mac).')).toBeTruthy()
+  await act(() => emit({ t: 'overview', hosts: [machine], organize: { ...organize, mutedNativeHosts: ['mac'] } }))
+  expect(screen.getByText('1 session is working: inyon (Test Mac).')).toBeTruthy()
+  await act(() => emit({ t: 'overview', hosts: [machine], organize: { ...organize, mutedHosts: ['mac'] } }))
+  expect(screen.getByText('All quiet. No unmuted sessions are active.')).toBeTruthy()
 })

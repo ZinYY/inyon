@@ -122,11 +122,16 @@ export function Home() {
     showNext()
   }, [parkedOpen])
   const native = useStore((s) => s.devin)
-  const nativeWorking = Object.entries(native).filter(([id, a]) => connected && a.online && hosts.some((h) => h.config.id === id && h.status === 'online') && !organize.mutedHosts?.includes(id) && !organize.mutedNativeHosts?.includes(id)).flatMap(([, a]) => a.sessions).filter((s) => !s.pane && s.state === 'working').length
-  const working = nativeWorking + monitored.filter((r) => busy(r.pane.agent!)).length
-  // the status line tells the two apart: a turn in progress, and work left running behind an idle prompt
-  const inFront = nativeWorking + monitored.filter((r) => r.pane.agent!.state === 'working').length
-  const behind = working - inFront
+  const sessionName = (r: PaneRef) => `${r.session.name} (${r.host.config.name})`
+  const nativeWorking = Object.entries(native).flatMap(([id, a]) => {
+    const machine = hosts.find((h) => h.config.id === id)
+    if (!connected || !a.online || machine?.status !== 'online' || organize.mutedNativeHosts?.includes(id)) return []
+    return a.sessions.filter((s) => !s.pane && s.state === 'working' && !notificationsMuted(organize, id, '', s.id))
+      .map((s) => `${s.agent === 'codex' ? 'Codex' : s.agent === 'antigravity' ? 'AGY' : 'Devin'} (${machine.config.name})`)
+  })
+  // Use the same visible sessions for the count and names, including native work.
+  const inFront = [...monitored.filter((r) => r.pane.agent!.state === 'working').map(sessionName), ...nativeWorking]
+  const behind = monitored.filter((r) => busy(r.pane.agent!) && r.pane.agent!.state !== 'working').map(sessionName)
   // a card being turned on stays, with its spinner, until the machine answers: the hub may report
   // the new state before the request returns, and a card that just vanished says nothing
   // (with the state it had when tapped, so its text doesn't change under the spinner)
@@ -223,16 +228,16 @@ export function Home() {
               {isHosted() && <InstallCard />}
               <div>
               <h1 className="text-[1.75rem] leading-[0.95] font-semibold tracking-[-0.04em] md:text-[44px] md:tracking-[-0.045em]">Overview</h1>
-              <p className="mt-1.5 flex items-center gap-2 text-[14px] text-fg-2 md:mt-3 md:text-[15px]">
-                <span className="min-w-0 truncate">
+              <p className="mt-1.5 flex items-start gap-2 text-[14px] text-fg-2 md:mt-3 md:text-[15px]">
+                <span className="min-w-0 [overflow-wrap:anywhere]">
                 {waiting.length
-                  ? `${waiting.length} session${waiting.length > 1 ? 's need' : ' needs'} you.`
-                  : inFront && behind
-                    ? `${inFront} working, ${behind} in the background.`
-                    : inFront
-                      ? `${inFront} session${inFront > 1 ? 's are' : ' is'} working.`
-                    : behind
-                      ? `${behind} session${behind > 1 ? 's have' : ' has'} work running in the background.`
+                  ? `${waiting.length} session${waiting.length > 1 ? 's need' : ' needs'} you: ${waiting.map(sessionName).join(', ')}.`
+                  : inFront.length && behind.length
+                    ? `${inFront.length} working: ${inFront.join(', ')}; ${behind.length} in the background: ${behind.join(', ')}.`
+                    : inFront.length
+                      ? `${inFront.length} session${inFront.length > 1 ? 's are' : ' is'} working: ${inFront.join(', ')}.`
+                    : behind.length
+                      ? `${behind.length} session${behind.length > 1 ? 's have' : ' has'} work running in the background: ${behind.join(', ')}.`
                     : panes.length
                       ? monitored.length < panes.length ? 'All quiet. No unmuted sessions are active.' : 'All quiet. Every session is idle.'
                       : 'No agents are running right now.'}
