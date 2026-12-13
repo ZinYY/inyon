@@ -67,7 +67,7 @@ pub(crate) fn resume(after: Option<&str>) -> (Vec<Event>, String, bool) {
     (events, tip, gap)
 }
 pub(crate) fn replayable(m: &ServerMsg, hosts: &[HostState]) -> bool {
-    if inyon_core::features::organize::notification_muted(m) { return false; }
+    if inyon_core::features::organize::notification_muted(m) || crate::devin_status::tmux_notice(m, hosts) { return false; }
     if let ServerMsg::Notify { host, pane, kind: NotifyKind::Waiting, .. } = m {
         // A historical question is actionable only when the current snapshot confirms it.
         return hosts.iter().filter(|h| h.config.id == *host && h.status == HostStatus::Online)

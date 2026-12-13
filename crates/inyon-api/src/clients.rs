@@ -60,7 +60,7 @@ fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
             hosts.retain(|h| !machine_muted(&h.config.id));
             for h in &mut hosts {
                 for s in &mut h.sessions { for w in &mut s.windows {
-                    w.panes.retain(|p| !(organize::native_muted(&h.config.id) && p.agent.as_ref().is_some_and(|a| crate::devin_status::owns(&h.config.id, &p.id, a.kind))) && !muted(&h.config.id, &p.id, p.agent.as_ref().and_then(|a| a.session_id.as_deref())));
+                    w.panes.retain(|p| !muted(&h.config.id, &p.id, p.agent.as_ref().and_then(|a| a.session_id.as_deref())));
                     for p in &mut w.panes {
                         if let Some(a) = &mut p.agent {
                             if agy_background_active(a) { a.state = inyon_protocol::AgentState::Working; }
@@ -181,6 +181,7 @@ fn deliver(msg: &ServerMsg) {
     }
 }
 pub fn announce(msg: &ServerMsg) {
+    if crate::devin_status::tmux_notice(msg, &registry().overview()) { return; }
     if organize::notification_muted(msg) { return; }
     deliver(msg);
     for sink in SINKS.with(|s| s.borrow().clone()) {
@@ -283,6 +284,7 @@ pub fn listen() {
     });
     let _ = registry().on(|e| match e {
         RegistryEvent::Overview => {
+            crate::devin_status::reconcile();
             let hosts = registry().overview();
             let key = quiet_key(&hosts);
             let moved = organize::reconcile(&hosts);
@@ -305,7 +307,6 @@ pub fn listen() {
             }
         }
         RegistryEvent::Notify { host, pane, kind, title, body, agent } => {
-            if *kind == Kind::Done && agent.is_some_and(|a| crate::devin_status::owns(host, pane, a)) { return; }
             let sent = Rc::new(Cell::new(false));
             let n = {
                 let (host, pane, title, agent, kind) = (host.clone(), pane.clone(), title.clone(), *agent, *kind);
@@ -697,6 +698,21 @@ mod tests {
         off.status = inyon_protocol::HostStatus::Error;
         assert_ne!(quiet_key(&[machine("working", "Reading")]), quiet_key(&[off]));
         assert_ne!(quiet_key(&[machine("working", "Reading")]), quiet_key(&[]));
+    }
+
+    #[test]
+    fn native_column_mute_does_not_hide_tmux_from_phone() {
+        crate::test_util::block(async {
+            organize::reset();
+            inyon_core::platform::store::use_store(Rc::new(inyon_core::platform::store::MemoryStore::new()));
+            let mut org=organize::get(); org.muted_native_hosts=Some(vec!["h".into()]);
+            inyon_core::platform::store::kv::set(organize::KEY,&org).unwrap(); organize::reset();
+            assert!(organize::native_muted("h"));
+            // The normal tmux projection is independent of the native-column preference.
+            let msg=ServerMsg::Overview { hosts:vec![machine("working", "San Diego")], organize:Some(Box::new(org)) };
+            let ServerMsg::Overview { hosts, .. }=monitor_snapshot(&msg).unwrap() else { panic!("overview") };
+            assert_eq!(hosts[0].sessions[0].windows[0].panes.len(),1);
+        });
     }
 
     #[test]
