@@ -476,6 +476,43 @@ fn codex_history_crosses_more_than_seven_segments_and_rejects_a_broken_chain() {
     });
 }
 
+#[test]
+fn codex_history_reads_mixed_compressed_segments_at_the_uncompressed_rewind_boundary() {
+    use crate::test_support::sandbox::Sandbox;
+    use crate::test_support::{host, rt, TempDir};
+    let root = TempDir::new("codex-zstd-");
+    let original = "00000000-0000-0000-0000-000000000001";
+    let segment = "00000000-0000-0000-0000-000000000002";
+    let record = |text: &str| stringify(&json!({"type":"event_msg","payload":{"message":text}})) + "\n";
+    let first = record("San Diego 🌴") + &stringify(&json!({"type":"response_item","payload":{"type":"message","content":[{"type":"input_image","image_url":format!("data:image/png;base64,{}","A".repeat(200_000))}]}})) + "\n";
+    let first_file = format!("sessions/2026/12/14/rollout-{original}.jsonl");
+    root.write(&first_file, &(first.clone() + &record("discarded after rewind")));
+    let compress = |file: &str| {
+        let status = std::process::Command::new("zstd").args(["-q", "--rm"]).arg(root.path(file)).status().unwrap();
+        assert!(status.success());
+    };
+    compress(&first_file);
+    let header = |id: &str, offset: usize| stringify(&json!({"type":"session_meta","payload":{"history_base":{"thread_id":id,"end_byte_offset":offset}}})) + "\n";
+    let middle = header(original, first.len()) + &record("Balboa Park");
+    let middle_file = format!("sessions/2026/12/14/rollout-{original}_{segment}.jsonl");
+    root.write(&middle_file, &(middle.clone() + &record("also discarded")));
+    compress(&middle_file);
+    let last = "sessions/2026/12/14/rollout-current.jsonl";
+    root.write(last, &(header(segment, middle.len()) + &record("current turn")));
+    rt::run(|| async {
+        Sandbox::install(&root.s());
+        let path = root.path(last).to_string_lossy().into_owned();
+        let lines = codex_history(&host("local", "local"), &path, 0).await.unwrap();
+        let messages: Vec<String> = lines.iter().filter_map(|line| serde_json::from_str::<Value>(line).ok()?["payload"]["message"].as_str().map(str::to_owned)).collect();
+        assert_eq!(messages, ["San Diego 🌴", "Balboa Park"]);
+        assert!(lines.iter().map(String::len).sum::<usize>() < 1000);
+        assert!(root.path(&format!("{first_file}.zst")).exists());
+        assert!(!root.path(&first_file).exists(), "history reading must not extract files");
+        assert!(codex_history_body("old.jsonl.zst", "\u{1e}100\n{}\n", 101).is_none());
+        assert!(codex_history_body("old.jsonl.zst", "\u{1e}100\n{}\n", 100).is_some());
+    });
+}
+
 /// From agents/discovery.test.ts: a Codex conversation is found under a home whose path has a space
 #[test]
 fn a_codex_conversation_is_found_under_a_home_whose_path_has_a_space() {

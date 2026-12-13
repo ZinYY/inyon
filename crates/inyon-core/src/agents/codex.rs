@@ -169,19 +169,39 @@ pub fn codex_history_base(first_line: &str) -> Option<(String, u64)> {
 
 /// The command that prints a rollout's first line (where its history_base is).
 pub fn codex_history_head_command(path: &str) -> String {
+    if path.ends_with(".jsonl.zst") { return codex_compressed_history_command(path, "head"); }
     format!("head -n 1 {}", shq(path))
+}
+
+fn codex_compressed_history_command(path: &str, bound: &str) -> String {
+    // Use the existing projection and byte framing; screenshots stay on the host.
+    let slim = include_str!("../claude/transcript_slim.py").split("if __name__ == '__main__':").next().unwrap();
+    let code = format!("{slim}\n{}", include_str!("codex_history_read.py"));
+    format!("_inyon_python=; for _inyon_candidate in python3 python; do if \"$_inyon_candidate\" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then _inyon_python=$_inyon_candidate; break; fi; done; [ -n \"$_inyon_python\" ] && exec \"$_inyon_python\" -u -c {} {} {}", shq(&code), shq(path), shq(bound))
 }
 
 /// The command that finds the file a segment continues: the thread's first file ends
 /// `-<thread>.jsonl`, a later segment `<thread>_<segment>.jsonl`.
 pub fn codex_history_find_command(path: &str, id: &str) -> String {
     let dir = re!(r"\/sessions\/.*$").replacen(path, 1, "/sessions").into_owned();
-    format!("find {} -name {} ! -path {} 2>/dev/null | head -n 1", shq(&dir), shq(&format!("rollout-*{id}.jsonl")), shq(path))
+    format!("find {} \\( -name {} -o -name {} \\) ! -path {} 2>/dev/null | sort | head -n 1", shq(&dir), shq(&format!("rollout-*{id}.jsonl")), shq(&format!("rollout-*{id}.jsonl.zst")), shq(path))
 }
 
 /// The command that prints the kept part of the earlier file.
 pub fn codex_history_body_command(prev: &str, offset: u64) -> String {
+    if prev.ends_with(".jsonl.zst") { return codex_compressed_history_command(prev, &offset.to_string()); }
     format!("head -c {offset} {} 2>/dev/null", shq(prev))
+}
+
+fn codex_history_body(path: &str, body: &str, offset: u64) -> Option<Vec<String>> {
+    if !path.ends_with(".jsonl.zst") {
+        return (body.len() as u64 == offset).then(|| body.split('\n').filter(|l| !l.is_empty()).map(str::to_owned).collect());
+    }
+    let mut reader = crate::claude::transcript_tail::TranscriptReader::new(0);
+    let lines = body.split('\n').filter(|l| !l.is_empty()).filter_map(|line| {
+        reader.line(line).map(|_| line.to_owned())
+    }).collect();
+    (reader.received() == offset).then_some(lines)
 }
 
 /// The permission preset from a settings event or turn context: "full-access" (no sandbox, never
@@ -1365,13 +1385,14 @@ pub fn codex_history<'a>(host: &'a Host, path: &'a str, _depth: u32) -> futures_
                 return Err(HubError::plain("A referenced Codex history segment is missing"));
             }
             let body = host.exec(&codex_history_body_command(&prev, offset), crate::hosts::host::ExecOptions::timeout(30000)).await?;
-            if body.code != 0 || body.stdout.len() as u64 != offset {
+            let lines = codex_history_body(&prev, &body.stdout, offset);
+            if body.code != 0 || lines.is_none() {
                 return Err(HubError::plain("A Codex history segment read was incomplete"));
             }
-            segments.push(body.stdout);
+            segments.push(lines.unwrap());
             current = prev;
         }
-        Ok(segments.into_iter().rev().flat_map(|body| body.split('\n').filter(|l| !l.is_empty()).map(str::to_owned).collect::<Vec<_>>()).collect())
+        Ok(segments.into_iter().rev().flatten().collect())
     })
 }
 

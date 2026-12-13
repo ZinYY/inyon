@@ -34,7 +34,7 @@ jobs:
           installed=false
           for mirror in http://azure.archive.ubuntu.com/ubuntu https://archive.ubuntu.com/ubuntu https://mirrors.edge.kernel.org/ubuntu; do
             printf 'deb %s noble main universe\ndeb %s noble-updates main universe\ndeb %s noble-security main universe\n' "$mirror" "$mirror" "$mirror" > "$sources"
-            if sudo timeout --kill-after=10s 120s apt-get "${apt_options[@]}" update -qq && sudo timeout --kill-after=10s 120s apt-get "${apt_options[@]}" install -y musl-tools python3; then
+            if sudo timeout --kill-after=10s 120s apt-get "${apt_options[@]}" update -qq && sudo timeout --kill-after=10s 120s apt-get "${apt_options[@]}" install -y musl-tools python3 zstd; then
               installed=true
               break
             fi
@@ -54,6 +54,7 @@ jobs:
       - run: python3 -m unittest discover -s crates/inyon-core/src/claude -p transcript_slim_test.py
       - run: python3 -m unittest discover -s crates/inyon-core/src/tmux -p probe_test.py
       - run: python3 -m unittest discover -s crates/inyon-core/src/agents -p codex_identity_test.py
+      - run: python3 -m unittest discover -s crates/inyon-core/src/agents -p codex_history_read_test.py
       - run: python3 -m unittest discover -s crates/inyon-core/src/agents -p codex_input_test.py
       - run: python3 -m unittest discover -s crates/inyon-core/src/features -p devin_store_test.py
       - run: python3 -m unittest discover -s crates/inyon-core/src/features -p devin_status_test.py
