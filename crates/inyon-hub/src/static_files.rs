@@ -23,9 +23,11 @@ struct Web;
 /// No framing by other sites; images only from the hub itself, so agent output can't make the
 /// browser fetch an outside URL (a prompt-injected agent could put data in one). Scripts only from
 /// the app's own files: the page's `script-src 'self'` alone would also take a script an agent
-/// wrote under /v/. A path needs a host in CSP; `*:*` is any host on any port, and the page's own
-/// policy still holds it to this hub, so together they leave the app's files on this hub.
-pub const PAGE_CSP: &str = "frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; script-src *:*/assets/ *:*/theme.js *:*/sw.js";
+/// wrote under /v/. A path needs a host in CSP. Explicit HTTP(S) schemes avoid WebKit's
+/// rejection of scheme-less `*:*` sources; the wildcard host/port supports LAN and proxy URLs.
+/// The page's separate `script-src 'self'` policy still restricts scripts to this hub, so both
+/// policies must allow a script: same origin AND an app-owned path.
+pub const PAGE_CSP: &str = "frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; script-src https://*:*/assets/ https://*:*/theme.js https://*:*/sw.js http://*:*/assets/ http://*:*/theme.js http://*:*/sw.js";
 
 /// The new app, built by apps/app/build.sh (dx and the wasm target). It is optional: a hub built
 /// without it answers /next with a 404 that says so, and `cargo build` never needs dx.
@@ -38,7 +40,7 @@ struct Next;
 /// script and service worker (which shows push notifications), and it is wasm, which a page may
 /// compile only with 'wasm-unsafe-eval'.
 pub const NEXT_CSP: &str =
-    "frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; script-src *:*/next/assets/ *:*/theme.js *:*/sw.js 'wasm-unsafe-eval'";
+    "frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; script-src https://*:*/next/assets/ https://*:*/theme.js https://*:*/sw.js http://*:*/next/assets/ http://*:*/theme.js http://*:*/sw.js 'wasm-unsafe-eval'";
 
 /// What /next says on a hub built without the new app.
 pub const NEXT_MISSING: &str = "The new app isn't in this build of the hub. Build it with apps/app/build.sh before the hub.";
@@ -239,7 +241,7 @@ mod tests {
         page_headers(&mut r);
         let csp = r.headers()["content-security-policy"].to_str().unwrap().to_owned();
         let scripts = csp.split("; ").find_map(|d| d.strip_prefix("script-src ")).unwrap();
-        assert_eq!(scripts.split(' ').collect::<Vec<_>>(), ["*:*/assets/", "*:*/theme.js", "*:*/sw.js"]);
+        assert_eq!(scripts.split(' ').collect::<Vec<_>>(), ["https://*:*/assets/", "https://*:*/theme.js", "https://*:*/sw.js", "http://*:*/assets/", "http://*:*/theme.js", "http://*:*/sw.js"]);
         assert!(!scripts.contains("'self'") && !scripts.contains("/v/"));
         // the files the app loads are all under those
         let index = include_str!("../../../apps/web/index.html");
@@ -310,7 +312,7 @@ mod tests {
     #[test]
     fn the_new_app_may_compile_wasm_and_runs_only_its_own_scripts() {
         let scripts = NEXT_CSP.split("; ").find_map(|d| d.strip_prefix("script-src ")).unwrap();
-        assert_eq!(scripts.split(' ').collect::<Vec<_>>(), ["*:*/next/assets/", "*:*/theme.js", "*:*/sw.js", "'wasm-unsafe-eval'"]);
+        assert_eq!(scripts.split(' ').collect::<Vec<_>>(), ["https://*:*/next/assets/", "https://*:*/theme.js", "https://*:*/sw.js", "http://*:*/next/assets/", "http://*:*/theme.js", "http://*:*/sw.js", "'wasm-unsafe-eval'"]);
         // the rest of the policy is the web app's
         assert_eq!(NEXT_CSP.split("; script-src").next(), PAGE_CSP.split("; script-src").next());
         // the page loads nothing from elsewhere
