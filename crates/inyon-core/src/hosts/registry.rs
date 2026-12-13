@@ -629,7 +629,7 @@ impl Registry {
 
     pub fn overview(&self) -> Vec<HostState> {
         let all: Vec<Rt> = self.hosts.borrow().values().cloned().collect();
-        all.iter()
+        let mut hosts: Vec<_> = all.iter()
             .map(|r| {
                 let r = r.borrow();
                 let mut s = r.state.clone();
@@ -637,7 +637,9 @@ impl Registry {
                 s.node_update = node_updates().view(&r.state);
                 s
             })
-            .collect()
+            .collect();
+        crate::features::recent_work::hosts(&mut hosts);
+        hosts
     }
 
     pub fn get(&self, id: &str) -> Option<Rt> {
@@ -1479,6 +1481,7 @@ impl Registry {
             codex_side: side_thread.is_some().then_some(true),
             mapped_by: codex_thread.as_ref().map(|_| MappedBy::Process),
             state: AgentState::Unknown,
+            last_working_at: None,
             mode: None,
             waiting_for: None,
             options: None,

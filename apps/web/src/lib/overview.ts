@@ -1,4 +1,4 @@
-import { agentDef, type HostState, type PaneInfo, type SessionInfo, type WindowInfo } from '@inyon/protocol'
+import { isBusy, type AgentPaneInfo, type NativeActivity, agentDef, type HostState, type PaneInfo, type SessionInfo, type WindowInfo } from '@inyon/protocol'
 import { paneSlug } from './api.ts'
 
 export type OverviewFilter = 'all' | 'working' | 'idle'
@@ -58,4 +58,20 @@ export function paneTitle(r: PaneRef) {
 /** A terminal's tmux window name when someone named it (tmux's automatic name is the command). */
 export function terminalName(r: PaneRef) {
   return r.window.name && r.window.name !== r.pane.command ? r.window.name : undefined
+}
+
+/** Hub-owned timestamps keep the filter consistent after reloads and across devices. */
+export const RECENT_WORK_MS = 10 * 60_000
+export const wasRecentlyWorking = (at: number | undefined, now: number) => at !== undefined && now - at < RECENT_WORK_MS
+export const workingInOverview = (agent: AgentPaneInfo, now: number, online: boolean) =>
+  (online && isBusy(agent)) || wasRecentlyWorking(agent.lastWorkingAt, now)
+export function nativeInOverview(filter: OverviewFilter, rows: NativeActivity[], online: boolean, now: number) {
+  const native = rows.filter((r) => !r.pane)
+  if (filter === 'all') return true
+  if (filter === 'idle') return !native.some((r) => online && r.state === 'working')
+  return native.some((r) => (online && r.state === 'working') || wasRecentlyWorking(r.lastWorkingAt, now))
+}
+export function nextWorkExpiry(timestamps: (number | undefined)[], now: number) {
+  const future = timestamps.flatMap((at) => at !== undefined && at + RECENT_WORK_MS > now ? [at + RECENT_WORK_MS] : [])
+  return future.length ? Math.min(...future) : undefined
 }

@@ -327,8 +327,8 @@ describe('notify', () => {
     try {
       emit(message)
       await Promise.resolve()
-      expect(useStore.getState().toasts[0]).toMatchObject({ href: '/?native=mac&session=park' })
-      expect(posted).toEqual([{ title: 'Devin (Test Mac): 完成', body: 'Walk ready', href: '/?native=mac&session=park', tag: 'devin:mac:park', kind: 'done' }])
+      expect(useStore.getState().toasts[0]).toMatchObject({ href: '/m/mac/native?session=park' })
+      expect(posted).toEqual([{ title: 'Devin (Test Mac): 完成', body: 'Walk ready', href: '/m/mac/native?session=park', tag: 'devin:mac:park', kind: 'done' }])
       useStore.getState().setSettings({ notifyDone: false })
       emit(message)
       expect(posted).toHaveLength(1)
@@ -584,4 +584,11 @@ test('machine mute suppresses online/offline, future sessions, pages and Devin w
   emit({ t: 'notify', host: 'box', pane: '%future', kind: 'done', title: 'Unmuted', body: '' })
   expect(useStore.getState().toasts).toHaveLength(2)
   emit({ t: 'overview', hosts: [] })
+})
+
+test('native notices keep separate conversations and native mute removes their new library links', () => {
+  for (const session of ['park', 'beach']) emit({ t: 'native.notify', host: 'mac', session, title: 'Codex (Mac): 完成', body: session })
+  expect(useStore.getState().toasts.map((t) => t.href)).toEqual(['/m/mac/native?session=park', '/m/mac/native?session=beach'])
+  emit({ t: 'overview', hosts: [], organize: { v: 2, sessions: [], projects: [], groups: [], spaces: [], mutedNativeHosts: ['mac'] } })
+  expect(useStore.getState().toasts).toHaveLength(0)
 })

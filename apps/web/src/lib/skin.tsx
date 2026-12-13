@@ -56,6 +56,10 @@ export function SkinScope({ agent, className, children }: { agent?: AgentKind; c
 export const agentLogo = (kind: AgentKind) => publicFile(`agents/${kind}.svg`)
 
 export function AgentLogo({ kind, size = 20, className, active }: { kind?: AgentKind; size?: number; className?: string; active?: boolean }) {
+  if (kind === 'devin') {
+    const mask = `url(${publicFile('agents/devin.png')}) center / contain no-repeat`
+    return <span role="img" aria-label="Devin" className={clsx('inline-flex shrink-0 text-fg', className)} style={{ width: size, height: size, backgroundColor: 'currentColor', mask, WebkitMask: mask }} />
+  }
   if (active && (kind === 'codex' || kind === 'antigravity')) {
     const Mark = kind === 'codex' ? CodexMark : AntigravityMark
     return (

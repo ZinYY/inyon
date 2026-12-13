@@ -364,6 +364,7 @@ useStore.subscribe((state, previous) => {
       void closeBrowserNotification(tag)
       if (isNative()) void clearNativeNotification(tag)
       hrefs.add(`/m/${encodeURIComponent(m.host)}/devin/${encodeURIComponent(m.conv)}`)
+      hrefs.add(`/m/${encodeURIComponent(m.host)}/native?session=${encodeURIComponent(m.conv)}`)
     }
   }
   const mutedHosts = state.organize.mutedHosts ?? []
@@ -375,7 +376,7 @@ useStore.subscribe((state, previous) => {
       if (isNative()) void clearNativeNotification(tag)
     }
   }
-  const mutedHref = (href: string) => [...mutedHosts, ...(state.organize.mutedNativeHosts ?? [])].some((host) => (href === `/?native=${encodeURIComponent(host)}` || href.startsWith(`/?native=${encodeURIComponent(host)}&`))) || mutedHosts.some((host) => {
+  const mutedHref = (href: string) => [...mutedHosts, ...(state.organize.mutedNativeHosts ?? [])].some((host) => (href === `/m/${encodeURIComponent(host)}/native` || href.startsWith(`/m/${encodeURIComponent(host)}/native?`) || href === `/?native=${encodeURIComponent(host)}` || href.startsWith(`/?native=${encodeURIComponent(host)}&`))) || mutedHosts.some((host) => {
     const id = encodeURIComponent(host)
     return href === `/machines/${id}` || href.startsWith(`/m/${id}/`) || href.startsWith(`/pages/${id}/`)
   })
@@ -417,7 +418,7 @@ function systemNotice(title: string, body: string, href: string, tag: string, ki
 
 function devinNotify(m: Extract<ServerMsg, { t: 'native.notify' }>) {
   if (!useStore.getState().settings.notifyDone || sessionMuted(m.host, undefined, m.session) || useStore.getState().organize.mutedNativeHosts?.includes(m.host)) return
-  const href = `/?native=${encodeURIComponent(m.host)}&session=${encodeURIComponent(m.session)}`
+  const href = `/m/${encodeURIComponent(m.host)}/native?session=${encodeURIComponent(m.session)}`
   toast({ title: m.title, body: m.body, tone: 'success', href })
   systemNotice(m.title, m.body, href, `devin:${m.host}:${m.session}`, 'done')
 }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { AgentState, HostState } from '@inyon/protocol'
-import { agentPanes, allPanes, paneHref, paneTitle, terminalName, type PaneRef } from './overview.ts'
+import { workingInOverview, nativeInOverview, nextWorkExpiry, agentPanes, allPanes, paneHref, paneTitle, terminalName, type PaneRef } from './overview.ts'
 import { agentPane, host, pane } from '../test/fixtures.ts'
 
 /** One pane in its own window, for paneTitle and terminalName. */
@@ -71,4 +71,17 @@ test('terminalName is only a name someone chose', () => {
   expect(terminalName(ref(pane('%1', { command: 'zsh' }), 'zsh'))).toBeUndefined()
   expect(terminalName(ref(pane('%1', { command: 'zsh' }), ''))).toBeUndefined()
   expect(terminalName(ref(pane('%1', { command: 'zsh' }), 'logs'))).toBe('logs')
+})
+
+test('recent work has an exact ten-minute boundary and does not make old offline states active', () => {
+  const idle = { kind: 'codex' as const, pid: 1, state: 'idle' as const, lastWorkingAt: 1_000 }
+  expect(workingInOverview(idle, 600_999, true)).toBe(true)
+  expect(workingInOverview(idle, 601_000, true)).toBe(false)
+  expect(workingInOverview({ ...idle, state: 'working', lastWorkingAt: undefined }, 601_000, false)).toBe(false)
+  expect(workingInOverview({ ...idle, state: 'working' }, 601_000, true)).toBe(true)
+  expect(nextWorkExpiry([undefined, 1_000, 5_000], 601_000)).toBe(605_000)
+  expect(nextWorkExpiry([undefined, 1_000], 601_000)).toBeUndefined()
+  const row = { id: 'park', title: '', state: 'working' as const, updated: 1, pane: '%1', completion: null, body: null }
+  expect(nativeInOverview('working', [row], true, 1_000)).toBe(false)
+  expect(nativeInOverview('working', [{ ...row, pane: null }], true, 1_000)).toBe(true)
 })

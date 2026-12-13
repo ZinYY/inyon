@@ -189,6 +189,8 @@ pub struct AgentPaneInfo {
     /// where the pane → session mapping came from
     pub mapped_by: Option<MappedBy>,
     pub state: AgentState,
+    /// Hub timestamp of the last observed work, unix ms; does not change actual state.
+    pub last_working_at: Option<u64>,
     /// e.g. "manual", "plan", "accept edits"
     pub mode: Option<String>,
     /// short text for the overview, e.g. the permission being asked
@@ -1133,6 +1135,9 @@ pub struct NativeActivity {
     pub id: String,
     pub title: String,
     pub state: AgentState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_working_at: Option<u64>,
     pub updated: u64,
     pub pane: Option<String>,
     pub completion: Option<String>,

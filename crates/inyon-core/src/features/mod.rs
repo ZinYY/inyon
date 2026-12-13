@@ -22,6 +22,7 @@ pub mod pages_core;
 pub mod pages_remote;
 pub mod paths;
 pub mod providers;
+pub mod recent_work;
 pub mod setup;
 pub mod signin;
 // agent temp files, through the machine's own `inyon temp`

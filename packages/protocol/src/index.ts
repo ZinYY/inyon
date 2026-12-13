@@ -103,6 +103,8 @@ export interface AgentPaneInfo {
   /** where the pane → session mapping came from */
   mappedBy?: 'hook' | 'cwd' | 'resume' | 'process'
   state: AgentState
+  /** Last observed work, stamped by the Hub; used only by the Overview filter. */
+  lastWorkingAt?: number
   /** e.g. "manual", "plan", "accept edits" */
   mode?: string
   /** short text for the overview, e.g. the permission being asked */
@@ -869,6 +871,7 @@ export interface NativeActivity {
   id: string
   title: string
   state: AgentState
+  lastWorkingAt?: number
   updated: number
   pane: string | null
   completion: string | null

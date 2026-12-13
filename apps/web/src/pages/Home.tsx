@@ -1,11 +1,10 @@
-import { nativeHint } from '../components/NativeConversations.tsx'
 import { hasNative, NativeIcon, nativeMenu } from '../components/NativeConversations.tsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { MoreHorizontal, VolumeX, ChevronRight, Pin, Plug, Plus, Search, WifiOff } from 'lucide-react'
 import { useStore } from '../lib/store.ts'
-import { agentPanes, allPanes, loadOverviewFilter, saveOverviewFilter, type OverviewFilter, type PaneRef } from '../lib/overview.ts'
+import { agentPanes, allPanes, workingInOverview, nativeInOverview, nextWorkExpiry, loadOverviewFilter, saveOverviewFilter, type OverviewFilter, type PaneRef } from '../lib/overview.ts'
 import { nextWake, notificationsMuted, sortPanes } from '../lib/organize.ts'
 import { ActivityFeed, DevinLibraryCard, LimitsCard, MachinesTable, SessionCard } from '../components/Overview.tsx'
 import { Logo, useOpenSidebar } from '../components/AppShell.tsx'
@@ -45,11 +44,12 @@ const busy = (a: AgentPaneInfo) => isBusy(a)
 export function Home() {
   const nav = useNavigate()
   const location = useLocation()
-  useEffect(() => { if (new URLSearchParams(location.search).has('native')) { nativeHint(); nav('/', { replace: true }); } }, [location.search, nav])
+  useEffect(() => { const host = new URLSearchParams(location.search).get('native'); if (host) nav(`/m/${encodeURIComponent(host)}/native`, { replace: true }); }, [location.search, nav])
   const openSidebar = useOpenSidebar()
   const hosts = useStore((s) => s.hosts)
   const loaded = useStore((s) => s.hostsLoaded)
   const connected = useStore((s) => s.connected)
+  const native = useStore((s) => s.devin)
   const [filter, setFilter] = useState(loadOverviewFilter)
   const chooseFilter = (value: OverviewFilter) => {
     saveOverviewFilter(value)
@@ -86,26 +86,31 @@ export function Home() {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     // a snooze that ends brings its session back right then
-    const at = nextWake(organize, now)
+    const deadlines = [nextWake(organize, now), nextWorkExpiry([
+      ...agentPanes(hosts).map((r) => r.pane.agent?.lastWorkingAt),
+      ...Object.values(native).flatMap((a) => a.sessions.map((r) => r.lastWorkingAt)),
+    ], now)].filter((at): at is number => at !== undefined)
+    const at = deadlines.length ? Math.min(...deadlines) : undefined
     if (at === undefined) return
     const t = setTimeout(() => setNow(Date.now()), Math.min(at - Date.now() + 250, 2 ** 31 - 1))
     return () => clearTimeout(t)
-  }, [organize, now])
+  }, [organize, hosts, native, now])
   const sorted = useMemo(
-    () => sortPanes(allPanes(hosts).filter((r) => !!r.pane.agent && !r.pane.companion && (filter === 'all' || (filter === 'working' ? busy(r.pane.agent) : !busy(r.pane.agent)))), organize, { now, query: q }),
+    () => sortPanes(allPanes(hosts).filter((r) => !!r.pane.agent && !r.pane.companion && (filter === 'all' || (filter === 'working' ? workingInOverview(r.pane.agent, now, r.host.status === 'online' && !r.pane.dead) : !busy(r.pane.agent)))), organize, { now, query: q }),
     [hosts, q, filter, organize, now],
   )
+  const visibleNative = useMemo(() => new Set(hosts.filter((host) => hasNative(host) && nativeInOverview(filter, native[host.config.id]?.sessions ?? [], connected && host.status === 'online' && !!native[host.config.id]?.online, now)).map((host) => host.config.id)), [hosts, native, connected, filter, now])
   const groups = useMemo(() => {
     const rest = new Set(sorted.sessions.map(paneKey))
     const groups = groupPanes(hosts, { keep: (r) => rest.has(paneKey(r)) })
     // App history remains reachable even when there is no active tmux CLI.
     for (const host of hosts) {
-      if (hasNative(host) && !groups.some((g) => g.key === host.config.id) && (!q || `${host.config.name} Devin`.toLowerCase().includes(q.toLowerCase()))) {
+      if (visibleNative.has(host.config.id) && !groups.some((g) => g.key === host.config.id) && (!q || `${host.config.name} Native Devin Codex AGY`.toLowerCase().includes(q.toLowerCase()))) {
         groups.push({ key: host.config.id, host, sessions: [], panes: 0, waiting: 0 })
       }
     }
     return groups.sort((a, b) => hosts.indexOf(a.host) - hosts.indexOf(b.host))
-  }, [hosts, sorted, filter, q])
+  }, [hosts, sorted, visibleNative, q])
   const shownAny = groups.length + sorted.pinned.length + sorted.folded.length > 0
   const parkedOpen = !!q || homeFolded.has(PARKED_OPEN)
   // Show finds a session that needs you even in the folded parked and snoozed: it opens them
@@ -121,7 +126,6 @@ export function Home() {
     showAfterOpen.current = false
     showNext()
   }, [parkedOpen])
-  const native = useStore((s) => s.devin)
   const sessionName = (r: PaneRef) => `${r.session.name} (${r.host.config.name})`
   const nativeWorking = Object.entries(native).flatMap(([id, a]) => {
     const machine = hosts.find((h) => h.config.id === id)
@@ -335,7 +339,7 @@ export function Home() {
                                   enter=""
                                   className="grid grid-cols-1 gap-3 pt-2 pb-3 sm:grid-cols-[repeat(auto-fill,minmax(300px,1fr))] sm:gap-4"
                                   items={[
-                                    ...(hasNative(g.host) ? [{ key: `${g.key}:devin-library`, node: <DevinLibraryCard host={g.host} /> }] : []),
+                                    ...(visibleNative.has(g.host.config.id) ? [{ key: `${g.key}:devin-library`, node: <DevinLibraryCard host={g.host} /> }] : []),
                                     ...g.sessions.flatMap((sg) => sg.panes).map((r) => ({ key: paneKey(r), node: <SessionCard r={r} showHost={false} /> })),
                                   ]}
                                 />
@@ -347,7 +351,7 @@ export function Home() {
                     </div>
                   ) : (
                     <AnimatedList enter="" className={GRID} items={groups.flatMap((g) => [
-                      ...(hasNative(g.host) ? [{ key: `${g.key}:devin-library`, node: <DevinLibraryCard host={g.host} /> }] : []),
+                      ...(visibleNative.has(g.host.config.id) ? [{ key: `${g.key}:devin-library`, node: <DevinLibraryCard host={g.host} /> }] : []),
                       ...g.sessions.flatMap((sg) => sg.panes).map((r) => ({ key: paneKey(r), node: <SessionCard r={r} /> })),
                     ])} />
                   )

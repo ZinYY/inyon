@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, test, jest } from 'bun:test'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
@@ -50,11 +50,51 @@ test('Overview keeps the Devin library under its machine even without a tmux CLI
   expect(screen.getAllByText('My MacBook').length).toBeGreaterThan(0)
 })
 
-test('Overview keeps both Mac Devin libraries while filtering running sessions', async () => {
+test('Working includes only native libraries with current or recent work', async () => {
+  const now = Date.now()
+  const row = { id: 'park', title: 'San Diego', state: 'idle' as const, updated: 1, pane: null, completion: null, body: null }
   useStore.setState({ hosts: [host('mac', { agents: ['devin'], panes: [] }), host('mac-mini', { agents: ['devin'], panes: [] }), host('box', { panes: [1, 2, 3, 4].map((n) => agentPane(`%${n}`, 'codex')) })] })
+  emit({ t: 'native.status', host: 'mac', online: true, sessions: [{ ...row, lastWorkingAt: now }] })
+  emit({ t: 'native.status', host: 'mac-mini', online: true, sessions: [row] })
   await home()
   await userEvent.click(screen.getByRole('radio', { name: 'Working' }))
-  expect(screen.getAllByRole('link', { name: /Native conversations/ }).map((l) => l.getAttribute('href'))).toEqual(['/m/mac/native', '/m/mac-mini/native'])
+  expect(screen.getAllByRole('link', { name: /Native conversations/ }).map((l) => l.getAttribute('href'))).toEqual(['/m/mac/native'])
+  expect(screen.getByRole('link', { name: /Native conversations/ }).textContent).toContain('Idle')
+  act(() => emit({ t: 'native.status', host: 'mac-mini', online: true, sessions: [{ ...row, state: 'working' }] }))
+  expect(screen.getAllByRole('link', { name: /Native conversations/ })).toHaveLength(2)
+})
+
+test('recent idle tmux and native cards expire without another server update and survive reload', async () => {
+  const now = Date.now()
+  localStorage.setItem('inyon.overview.filter', 'working')
+  const recent = agentPane('%1', 'codex', { title: 'San Diego walk', agent: { kind: 'codex', pid: 1, state: 'idle', lastWorkingAt: now } })
+  useStore.setState({ hosts: [host('mac', { agents: ['devin'], panes: [recent] })] })
+  emit({ t: 'native.status', host: 'mac', online: true, sessions: [{ id: 'park', title: 'San Diego', state: 'idle', lastWorkingAt: now, updated: 1, pane: null, completion: null, body: null }] })
+  const first = await home()
+  expect(screen.getByRole('link', { name: 'San Diego walk' })).toBeTruthy()
+  first.unmount()
+  jest.useFakeTimers()
+  try {
+    // Use synchronous render while the fake clock owns expiry timers.
+    const { render: mount } = await import('@testing-library/react')
+    mount(<MemoryRouter><Home /></MemoryRouter>)
+    expect(screen.getByRole('link', { name: 'San Diego walk' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Native conversations/ })).toBeTruthy()
+    act(() => jest.advanceTimersByTime(599_000))
+    expect(screen.getByRole('link', { name: 'San Diego walk' })).toBeTruthy()
+    act(() => jest.advanceTimersByTime(2_000))
+    expect(screen.queryByRole('link', { name: 'San Diego walk' })).toBeNull()
+    expect(screen.queryByRole('link', { name: /Native conversations/ })).toBeNull()
+  } finally { jest.useRealTimers() }
+})
+
+test('existing Android and browser native notice links open the machine library without an operate hint', async () => {
+  await render(<MemoryRouter initialEntries={['/?native=my%20mac&session=park']}><Routes>
+    <Route path="/" element={<Home />} />
+    <Route path="/m/:host/native" element={<p>Native machine library</p>} />
+  </Routes></MemoryRouter>)
+  expect(screen.getByText('Native machine library')).toBeTruthy()
+  expect(useStore.getState().toasts).toHaveLength(0)
 })
 
 describe('agent sessions', () => {

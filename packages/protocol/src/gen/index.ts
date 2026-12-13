@@ -235,6 +235,10 @@ custom?: string, pid: number, sessionId?: string, transcriptPath?: string, codex
  */
 mappedBy?: MappedBy, state: AgentState, 
 /**
+ * Hub timestamp of the last observed work, unix ms; does not change actual state.
+ */
+lastWorkingAt?: number, 
+/**
  * e.g. "manual", "plan", "accept edits"
  */
 mode?: string, 
@@ -1137,7 +1141,7 @@ sends?: Array<DelayedSend>, prompts?: Array<SavedPrompt>, sleep?: Array<SleepRul
 /**
  * Passive native agent activity, independent of App/CLI ownership.
  */
-export type NativeActivity = { agent?: AgentKind, id: string, title: string, state: AgentState, updated: number, pane: string | null, completion: string | null, body: string | null, };
+export type NativeActivity = { agent?: AgentKind, id: string, title: string, state: AgentState, lastWorkingAt?: number, updated: number, pane: string | null, completion: string | null, body: string | null, };
 
 export type ServerMsg = { "t": "overview", hosts: Array<HostState>, organize?: Organize, } | { "t": "chat.reset", key: string, info: ChatInfo, items: Array<ChatItem>, hasMore: boolean, } | { "t": "chat.append", key: string, items: Array<ChatItem>, } | { "t": "chat.more", key: string, items: Array<ChatItem>, hasMore: boolean, } | { "t": "chat.info", key: string, info: ChatInfo, } | { "t": "chat.screen", key: string, screen: ScreenState, } | { "t": "chat.live", key: string, items: Array<LiveItem>, } | { "t": "chat.progress", key: string, done: number, total: number, } | { "t": "chat.draft", key: string, text: string, source: DraftSource, at: number, } | { "t": "term.data", id: string, d: string, } | { "t": "term.exit", id: string, reason?: string, } | { "t": "notify", host: string, pane: string, kind: NotifyKind, title: string, body: string, agent?: AgentKind, } | { "t": "page.notify", host: string, slug: string, title: string, body: string, } | { "t": "native.status", host: string, online: boolean, sessions: Array<NativeActivity>, history?: Array<NativeActivity>, muted?: boolean, } | { "t": "native.notify", host: string, session: string, title: string, body: string, } | { "t": "notification.event", cursor: string, at: number, replay: boolean, event: ServerMsg, } | { "t": "notification.sync", cursor: string, gap: boolean, } | { "t": "pong" } | { "t": "companion.reply", id: string, host: string, pane: string, text: string, error?: boolean, at: number, };
 

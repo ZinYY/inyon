@@ -73,6 +73,7 @@ pub(crate) fn reconcile() {
         let mut w=w.borrow_mut();
         if !w.online || !hosts.iter().any(|h| h.config.id==*host && h.status==HostStatus::Online) { return None; }
         let mut rows=w.source_rows.clone(); bind_from_hosts(host,&mut rows,&hosts);
+        inyon_core::features::recent_work::native(host,&mut rows,true);
         if rows==w.rows { return None; }
         w.checkpoint.history.retain(|item| !rows.iter().any(|r| r.id==item.id && r.agent==item.agent && r.pane.is_some()));
         w.rows=rows;
@@ -83,6 +84,7 @@ pub(crate) fn reconcile() {
 }
 pub(crate) fn snapshots() -> Vec<ServerMsg> { WATCHES.with(|all| all.borrow().iter().map(|(h,w)| snapshot(h,&w.borrow())).collect()) }
 fn disconnected(host: &str, w: &mut Watch) {
+    inyon_core::features::recent_work::native(host,&mut w.rows,false);
     if let Some(s) = w.stream.take() { s.kill(); }
     w.generation += 1; w.retry = now_ms() + 10_000;
     if w.online { w.online = false; crate::clients::announce(&snapshot(host,w)); }
@@ -116,7 +118,7 @@ pub(crate) fn start() {
                     if w.generation != generation { return; }
                     w.heard = now_ms();
                     if v["heartbeat"] == true { return; }
-                    if v.get("error").is_some() { if w.online { w.online=false; crate::clients::announce(&snapshot(&h,&w)); } return; }
+                    if v.get("error").is_some() { if w.online { inyon_core::features::recent_work::native(&h,&mut w.rows,false); w.online=false; crate::clients::announce(&snapshot(&h,&w)); } return; }
                     let mut rows = if let Some(full) = v.get("sessions") {
                         let Ok(rows) = serde_json::from_value::<Vec<NativeActivity>>(full.clone()) else { return }; rows
                     } else {
@@ -129,6 +131,7 @@ pub(crate) fn start() {
                     w.source_rows=rows.clone();
                     bind_panes(&h, &mut rows);
                     let available = v["available"] == true;
+                    inyon_core::features::recent_work::native(&h,&mut rows,available);
                     let notices = if available { w.checkpoint.apply(&rows, now_ms()) } else { vec![] };
                     if available { let _ = kv::set(&key(&h), &w.checkpoint); }
                     let changed = w.rows != rows || w.online != available;
@@ -166,7 +169,7 @@ fn completion_notice(host: &str, machine: &str, row: NativeActivity) -> ServerMs
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn row(id:&str,state:AgentState,token:Option<&str>) -> NativeActivity { NativeActivity { agent:None,id:id.into(),title:"San Diego".into(),state,updated:3,pane:None,completion:token.map(str::to_owned),body:None } }
+    fn row(id:&str,state:AgentState,token:Option<&str>) -> NativeActivity { NativeActivity { agent:None,id:id.into(),title:"San Diego".into(),state,last_working_at:None,updated:3,pane:None,completion:token.map(str::to_owned),body:None } }
     #[test]
     fn completion_title_is_stable_and_conversation_details_and_route_are_preserved() {
         let mut finished = row("park", AgentState::Idle, Some("a"));

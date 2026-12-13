@@ -109,7 +109,7 @@ fn notice_payload(n: &ServerMsg) -> Option<Value> {
             ServerMsg::PageNotify { host, slug, title, body } => page_payload(host, slug, title, body),
             ServerMsg::NativeNotify { host, session, title, body } => json!({
                 "title": title, "body": body, "kind": "done", "tag": format!("devin:{host}:{session}"),
-                "href": format!("/?native={}&session={}", inyon_core::js::text::encode_uri_component(host), inyon_core::js::text::encode_uri_component(session)),
+                "href": format!("/m/{}/native?session={}", inyon_core::js::text::encode_uri_component(host), inyon_core::js::text::encode_uri_component(session)),
             }),
             ServerMsg::CompanionReply { host, pane, text, error, .. } => {
                 let units: Vec<u16> = text.encode_utf16().collect();
@@ -185,7 +185,7 @@ mod tests {
     fn native_devin_and_companion_notices_use_the_open_pages_tags_and_links() {
         let devin = notice_payload(&ServerMsg::NativeNotify { host: "my mac".into(), session: "park".into(), title: "Devin (Test Mac): 完成".into(), body: "Ready".into() }).unwrap();
         assert_eq!(devin["tag"], "devin:my mac:park");
-        assert_eq!(devin["href"], "/?native=my%20mac&session=park");
+        assert_eq!(devin["href"], "/m/my%20mac/native?session=park");
         assert_eq!(devin["kind"], "done");
         assert_eq!(devin["title"], "Devin (Test Mac): 完成");
         let companion = notice_payload(&ServerMsg::CompanionReply { id:"reply".into(),host:"mac".into(),pane:"%3".into(),text:"word ".repeat(80),error:None,at:1 }).unwrap();
