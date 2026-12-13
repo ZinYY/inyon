@@ -327,8 +327,8 @@ describe('notify', () => {
     try {
       emit(message)
       await Promise.resolve()
-      expect(useStore.getState().toasts[0]).toMatchObject({ href: '/?native=mac' })
-      expect(posted).toEqual([{ title: 'Devin (Test Mac): 完成', body: 'Walk ready', href: '/?native=mac', tag: 'devin:mac:park', kind: 'done' }])
+      expect(useStore.getState().toasts[0]).toMatchObject({ href: '/?native=mac&session=park' })
+      expect(posted).toEqual([{ title: 'Devin (Test Mac): 完成', body: 'Walk ready', href: '/?native=mac&session=park', tag: 'devin:mac:park', kind: 'done' }])
       useStore.getState().setSettings({ notifyDone: false })
       emit(message)
       expect(posted).toHaveLength(1)

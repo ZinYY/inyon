@@ -1226,9 +1226,9 @@ pub enum ServerMsg {
     /// page's name; `body` says how far it is, as "8 of 12 done · Payment sheet".
     #[serde(rename = "page.notify")]
     PageNotify { host: String, slug: String, title: String, body: String },
-    #[serde(rename = "native.status")]
-    NativeStatus { host: String, online: bool, sessions: Vec<NativeActivity>, #[serde(default)] #[ts(optional)] history: Vec<NativeActivity>, #[serde(default)] #[ts(optional)] muted: bool },
-    #[serde(rename = "native.notify")]
+    #[serde(rename = "native.status", alias = "devin.status")]
+    NativeStatus { host: String, online: bool, sessions: Vec<NativeActivity>, #[serde(default)] #[ts(optional)] history: Option<Vec<NativeActivity>>, #[serde(default)] #[ts(optional)] muted: Option<bool> },
+    #[serde(rename = "native.notify", alias = "devin.notify")]
     NativeNotify { host: String, session: String, title: String, body: String },
     #[serde(rename = "notification.event")]
     NotificationEvent { cursor: String, at: u64, replay: bool, event: Box<ServerMsg> },

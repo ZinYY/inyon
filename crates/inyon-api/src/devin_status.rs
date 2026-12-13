@@ -6,10 +6,15 @@ use serde::{Serialize, Deserialize};
 use serde_json::Value;
 
 #[derive(Default, Serialize, Deserialize)]
-struct Checkpoint { initialized: bool, at: u64, seen: HashMap<String, String>, #[serde(default)] history: Vec<NativeActivity> }
+struct Checkpoint { initialized: bool, at: u64, seen: HashMap<String, String>, #[serde(default)] history: Vec<NativeActivity>, #[serde(default)] history_initialized: bool }
 impl Checkpoint {
     fn apply(&mut self, rows: &[NativeActivity], now: u64) -> Vec<NativeActivity> {
         let mut done = vec![];
+        if !self.history_initialized {
+            self.history = rows.iter().filter(|r| r.state==AgentState::Idle && r.completion.is_some()).cloned().collect();
+            self.history.sort_by_key(|r| std::cmp::Reverse(r.updated));
+            self.history.truncate(30); self.history_initialized=true;
+        }
         for row in rows {
             let previous = self.seen.get(&row.id);
             if row.state == AgentState::Idle {
@@ -27,7 +32,8 @@ impl Checkpoint {
         // Keep state bounded. Current sessions include live owners even outside the recent list.
         if self.seen.len() > 4096 { self.seen.retain(|id, _| rows.iter().any(|r| r.id == *id)); }
         for row in &done {
-            let mut item = row.clone(); item.updated = now / 1000;
+            let mut item = row.clone(); if item.updated==0 { item.updated = now / 1000; }
+            self.history.retain(|r| r.id!=item.id || r.agent!=item.agent || r.completion!=item.completion);
             self.history.insert(0, item);
         }
         self.history.truncate(30);
@@ -40,7 +46,7 @@ thread_local! {
     static STARTED: Cell<bool> = const { Cell::new(false) };
 }
 fn key(host: &str) -> String { format!("devin-status/{}", inyon_core::platform::store::key_part(host)) }
-fn snapshot(host: &str, w: &Watch) -> ServerMsg { ServerMsg::NativeStatus { host: host.into(), online: w.online, sessions: if w.online { w.rows.clone() } else { vec![] }, history: w.checkpoint.history.clone(), muted: inyon_core::features::organize::native_muted(host) } }
+fn snapshot(host: &str, w: &Watch) -> ServerMsg { ServerMsg::NativeStatus { host: host.into(), online: w.online, sessions: if w.online { w.rows.clone() } else { vec![] }, history: Some(w.checkpoint.history.clone()), muted: Some(inyon_core::features::organize::native_muted(host)) } }
 pub(crate) fn owns(host: &str, pane: &str, kind: inyon_protocol::AgentKind) -> bool {
     WATCHES.with(|all| all.borrow().get(host).is_some_and(|w| {
         let w=w.borrow(); w.online && w.rows.iter().any(|r| r.agent.unwrap_or(inyon_protocol::AgentKind::Devin)==kind && r.pane.as_deref()==Some(pane))

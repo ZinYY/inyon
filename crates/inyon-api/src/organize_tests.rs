@@ -383,3 +383,26 @@ fn machine_mute_round_trips_v2_snapshot_and_delta() {
         close_client(&c);
     });
 }
+
+#[test]
+fn native_library_mute_filters_all_notice_channels_and_preserves_regular_sessions() {
+    crate::test_util::block(async {
+        let r=setup();
+        let events=Rc::new(RefCell::new(Vec::<ServerMsg>::new()));
+        let g=events.clone();let client=new_client(move |m|g.borrow_mut().push(m.clone()));
+        add_client(&client);crate::clients::mark_monitor(&client);
+        client_message(&client,r#"{"t":"sub.overview"}"#);
+        let status:ServerMsg=serde_json::from_value(json!({"t":"native.status","host":"h","online":true,"sessions":[{"id":"park","agent":"codex","title":"San Diego","state":"working","updated":1}]})).unwrap();
+        let notice:ServerMsg=serde_json::from_value(json!({"t":"native.notify","host":"h","session":"park","title":"Codex (Test Mac): 完成","body":"Balboa Park"})).unwrap();
+        assert_eq!(ask(&r,"PUT","/api/hosts/h/native/mute",json!({"muted":true})).await.0,200);
+        assert!(organize::native_muted("h"));assert!(!organize::machine_muted("h"));
+        organize::reset();assert!(organize::native_muted("h"));
+        assert!(organize::notification_muted(&notice));assert!(crate::notifications::record(&notice).is_none());
+        crate::clients::announce(&status);
+        match events.borrow().last().unwrap() {ServerMsg::NativeStatus{sessions,muted,..}=>{assert!(sessions.is_empty());assert_eq!(*muted,Some(true));},_=>panic!()}
+        assert_eq!(ask(&r,"PUT","/api/hosts/h/native/mute",json!({"muted":false})).await.0,200);
+        assert!(!organize::notification_muted(&notice));crate::clients::announce(&status);
+        match events.borrow().last().unwrap() {ServerMsg::NativeStatus{sessions,..}=>assert_eq!(sessions.len(),1),_=>panic!()}
+        close_client(&client);
+    });
+}

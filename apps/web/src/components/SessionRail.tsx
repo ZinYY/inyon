@@ -18,6 +18,7 @@ const iconClass = (active = false) => clsx('relative flex size-10 shrink-0 items
 /** A narrow desktop navigation rail. All sessions remain reachable, even in folded tree groups. */
 export function SessionRail({ onExpand, onNew, onSearch }: { onExpand: () => void; onNew: () => void; onSearch: () => void }) {
   const hosts = useStore((s) => s.hosts)
+  const mutedNative = useStore((s) => s.organize.mutedNativeHosts)
   const mutedHosts = useStore((s) => s.organize.mutedHosts)
   const nav = useNavigate()
   const loc = useLocation()
@@ -37,7 +38,7 @@ export function SessionRail({ onExpand, onNew, onSearch }: { onExpand: () => voi
             <span className={clsx('absolute right-1.5 bottom-1.5 size-1.5 rounded-full', host.status === 'online' ? 'bg-ok' : 'bg-fg-3')} />
           </NavLink>
         </div>
-        {hasNative(host) && <Link to={`/m/${encodeURIComponent(host.config.id)}/native`} aria-label={`${host.config.name} · Native conversations`} {...contextMenu(() => nativeMenu(host.config.id))} title={`${host.config.name} · Native conversations`} className={iconClass(loc.pathname.startsWith(`/m/${encodeURIComponent(host.config.id)}/native`))}><NativeIcon size={20} /></Link>}
+        {hasNative(host) && <Link to={`/m/${encodeURIComponent(host.config.id)}/native`} aria-label={`${host.config.name} · Native conversations`} {...contextMenu(() => nativeMenu(host.config.id))} title={`${host.config.name} · Native conversations`} className={iconClass(loc.pathname.startsWith(`/m/${encodeURIComponent(host.config.id)}/native`))}><NativeIcon size={20} />{mutedNative?.includes(host.config.id) && <VolumeX className="absolute right-0 top-0 size-3 rounded bg-sidebar text-fg-3" aria-label="Native conversations muted" />}</Link>}
         {allPanes([host]).map((r) => {
           const href = paneHref(host.config.id, r.pane.id)
           const label = `${host.config.name} · ${r.session.name}:${r.window.index} · ${r.pane.agent ? paneTitle(r) : terminalName(r) ?? r.pane.command}`

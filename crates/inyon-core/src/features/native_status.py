@@ -107,7 +107,7 @@ class CodexObserver:
         try:
             for sid, r in rows.items():
                 # Spawned agents aren't separate user conversations.
-                if r['source'].startswith('{'): continue
+                if r['source'].startswith('{') or r['source']=='subagent': continue
                 state, completion, body = 'unknown', None, None
                 path = Path(r['rollout_path'])
                 ids = [sid]
@@ -133,9 +133,9 @@ class CodexObserver:
                         event = record.get('payload') or {}; kind = event.get('type')
                         if kind == 'task_started': state, completion = ('working' if sid in locks else 'unknown'), None
                         elif kind == 'task_complete':
-                            state, completion, body = 'idle', event.get('turn_id') or record.get('timestamp'), event.get('last_agent_message')
+                            state, completion, body = 'idle', (None if event.get('error') else event.get('turn_id') or record.get('timestamp')), event.get('last_agent_message')
                         elif kind == 'turn_aborted': state, completion = 'idle', None
-                output.append(dict(id=sid,agent='codex',title=r['title'][:160],state=state,updated=r['updated_at'],pane=None,completion=completion,body=' '.join(str(body or '').split())[:240]))
+                output.append(dict(id=sid,agent='codex',title=r['title'][:160],state=state,updated=(stamp(turn[3]) if turn and completion and turn[3] else r['updated_at']),pane=None,completion=completion,body=' '.join(str(body or '').split())[:240]))
         finally:
             if history: history.close()
         return output
