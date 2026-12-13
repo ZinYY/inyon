@@ -860,10 +860,12 @@ export interface Organize {
   sends?: DelayedSend[]
   prompts?: SavedPrompt[]
   sleep?: SleepRule[]
+  mutedNativeHosts?: string[]
   mutedHosts?: string[]
 }
 
-export interface DevinActivity {
+export interface NativeActivity {
+  agent?: AgentKind
   id: string
   title: string
   state: AgentState
@@ -912,8 +914,8 @@ export type ServerMsg =
   | { t: 'notify'; host: string; pane: string; kind: 'waiting' | 'done' | 'offline' | 'online'; title: string; body: string; agent?: AgentKind }
   /** a page's progress board moved on: a task on it is done (from 0.22.4) */
   | { t: 'page.notify'; host: string; slug: string; title: string; body: string }
-  | { t: 'devin.status'; host: string; online: boolean; sessions: DevinActivity[] }
-  | { t: 'devin.notify'; host: string; session: string; title: string; body: string }
+  | { t: 'native.status'; host: string; online: boolean; sessions: NativeActivity[]; history?: NativeActivity[]; muted?: boolean }
+  | { t: 'native.notify'; host: string; session: string; title: string; body: string }
   | { t: 'notification.event'; cursor: string; at: number; replay: boolean; event: ServerMsg }
   | { t: 'notification.sync'; cursor: string; gap: boolean }
   | { t: 'pong' }

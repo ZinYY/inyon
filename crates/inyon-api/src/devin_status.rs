@@ -1,14 +1,14 @@
 //! One passive observer per connected Mac, owned by the Hub's existing SSH transport.
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 use inyon_core::{clock::now_ms, hosts::{host::{shq, StreamHandle}, registry::registry}, platform::{rt::{sleep, spawn}, store::kv}};
-use inyon_protocol::{AgentState, DevinActivity, HostStatus, ServerMsg};
+use inyon_protocol::{AgentState, NativeActivity, HostStatus, ServerMsg};
 use serde::{Serialize, Deserialize};
 use serde_json::Value;
 
 #[derive(Default, Serialize, Deserialize)]
-struct Checkpoint { initialized: bool, at: u64, seen: HashMap<String, String> }
+struct Checkpoint { initialized: bool, at: u64, seen: HashMap<String, String>, #[serde(default)] history: Vec<NativeActivity> }
 impl Checkpoint {
-    fn apply(&mut self, rows: &[DevinActivity], now: u64) -> Vec<DevinActivity> {
+    fn apply(&mut self, rows: &[NativeActivity], now: u64) -> Vec<NativeActivity> {
         let mut done = vec![];
         for row in rows {
             let previous = self.seen.get(&row.id);
@@ -26,17 +26,35 @@ impl Checkpoint {
         }
         // Keep state bounded. Current sessions include live owners even outside the recent list.
         if self.seen.len() > 4096 { self.seen.retain(|id, _| rows.iter().any(|r| r.id == *id)); }
+        for row in &done {
+            let mut item = row.clone(); item.updated = now / 1000;
+            self.history.insert(0, item);
+        }
+        self.history.truncate(30);
         self.initialized = true; self.at = now; done
     }
 }
-struct Watch { stream: Option<StreamHandle>, generation: u64, heard: u64, retry: u64, online: bool, rows: Vec<DevinActivity>, checkpoint: Checkpoint }
+struct Watch { stream: Option<StreamHandle>, generation: u64, heard: u64, retry: u64, online: bool, rows: Vec<NativeActivity>, checkpoint: Checkpoint }
 thread_local! {
     static WATCHES: RefCell<HashMap<String, Rc<RefCell<Watch>>>> = RefCell::new(HashMap::new());
     static STARTED: Cell<bool> = const { Cell::new(false) };
 }
 fn key(host: &str) -> String { format!("devin-status/{}", inyon_core::platform::store::key_part(host)) }
-fn snapshot(host: &str, w: &Watch) -> ServerMsg { ServerMsg::DevinStatus { host: host.into(), online: w.online, sessions: if w.online { w.rows.clone() } else { vec![] } } }
-pub(crate) fn owns(host: &str) -> bool { WATCHES.with(|all| all.borrow().get(host).is_some_and(|w| w.borrow().online)) }
+fn snapshot(host: &str, w: &Watch) -> ServerMsg { ServerMsg::NativeStatus { host: host.into(), online: w.online, sessions: if w.online { w.rows.clone() } else { vec![] }, history: w.checkpoint.history.clone(), muted: inyon_core::features::organize::native_muted(host) } }
+pub(crate) fn owns(host: &str, pane: &str, kind: inyon_protocol::AgentKind) -> bool {
+    WATCHES.with(|all| all.borrow().get(host).is_some_and(|w| {
+        let w=w.borrow(); w.online && w.rows.iter().any(|r| r.agent.unwrap_or(inyon_protocol::AgentKind::Devin)==kind && r.pane.as_deref()==Some(pane))
+    }))
+}
+fn bind_panes(host: &str, rows: &mut [NativeActivity]) {
+    let overview=registry().overview();
+    let Some(h)=overview.iter().find(|h| h.config.id==host) else { return };
+    for row in rows {
+        for s in &h.sessions { for w in &s.windows { for p in &w.panes {
+            if p.agent.as_ref().is_some_and(|a| a.kind==row.agent.unwrap_or(inyon_protocol::AgentKind::Devin) && a.session_id.as_deref()==Some(row.id.as_str())) { row.pane=Some(p.id.clone()); }
+        } } }
+    }
+}
 pub(crate) fn snapshots() -> Vec<ServerMsg> { WATCHES.with(|all| all.borrow().iter().map(|(h,w)| snapshot(h,&w.borrow())).collect()) }
 fn disconnected(host: &str, w: &mut Watch) {
     if let Some(s) = w.stream.take() { s.kill(); }
@@ -61,7 +79,9 @@ pub(crate) fn start() {
                 if w.borrow().stream.is_some() || now_ms() < w.borrow().retry { continue; }
                 let Some(rt) = registry().get(&id) else { continue };
                 let machine = rt.borrow().host.clone();
-                let command = format!("exec python3 -u -c {}", shq(include_str!("../../inyon-core/src/features/devin_status.py")));
+                let base = include_str!("../../inyon-core/src/features/devin_status.py").replace("if __name__ == '__main__':\n    watch()", "");
+                let source = format!("{base}\n{}", include_str!("../../inyon-core/src/features/native_status.py"));
+                let command = format!("exec python3 -u -c {}", shq(&source));
                 let weak = Rc::downgrade(&w); let h = id.clone(); let machine_name = host.config.name.clone();
                 w.borrow_mut().generation += 1; let generation = w.borrow().generation;
                 let stream = machine.stream(&command, move |line| {
@@ -71,7 +91,16 @@ pub(crate) fn start() {
                     w.heard = now_ms();
                     if v["heartbeat"] == true { return; }
                     if v.get("error").is_some() { if w.online { w.online=false; crate::clients::announce(&snapshot(&h,&w)); } return; }
-                    let Ok(rows) = serde_json::from_value::<Vec<DevinActivity>>(v["sessions"].clone()) else { return };
+                    let mut rows = if let Some(full) = v.get("sessions") {
+                        let Ok(rows) = serde_json::from_value::<Vec<NativeActivity>>(full.clone()) else { return }; rows
+                    } else {
+                        let Ok(updates) = serde_json::from_value::<Vec<NativeActivity>>(v["updates"].clone()) else { return };
+                        let Ok(removed) = serde_json::from_value::<Vec<(inyon_protocol::AgentKind,String)>>(v["removed"].clone()) else { return };
+                        let mut rows=w.rows.clone();
+                        rows.retain(|r| !removed.iter().any(|(a,id)| Some(*a)==r.agent && *id==r.id) && !updates.iter().any(|u| u.agent==r.agent && u.id==r.id));
+                        rows.extend(updates); rows
+                    };
+                    bind_panes(&h, &mut rows);
                     let available = v["available"] == true;
                     let notices = if available { w.checkpoint.apply(&rows, now_ms()) } else { vec![] };
                     if available { let _ = kv::set(&key(&h), &w.checkpoint); }
@@ -95,25 +124,26 @@ pub(crate) fn start() {
     });
 }
 
-fn completion_notice(host: &str, machine: &str, row: DevinActivity) -> ServerMsg {
+fn completion_notice(host: &str, machine: &str, row: NativeActivity) -> ServerMsg {
+    let agent = match row.agent { Some(inyon_protocol::AgentKind::Codex)=>"Codex", Some(inyon_protocol::AgentKind::Antigravity)=>"AGY", _=>"Devin" };
     let body = match row.body.filter(|body| !body.is_empty()) {
         Some(body) if row.title.is_empty() || row.title == body => body,
         Some(body) => format!("{}\n{body}", row.title),
         None if !row.title.is_empty() => row.title,
-        None => "Devin finished".into(),
+        None => format!("{agent} finished"),
     };
-    ServerMsg::DevinNotify { host: host.into(), session: row.id, title: format!("Devin ({machine}): 完成"), body }
+    ServerMsg::NativeNotify { host: host.into(), session: row.id, title: format!("{agent} ({machine}): 完成"), body }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn row(id:&str,state:AgentState,token:Option<&str>) -> DevinActivity { DevinActivity { id:id.into(),title:"San Diego".into(),state,updated:3,pane:None,completion:token.map(str::to_owned),body:None } }
+    fn row(id:&str,state:AgentState,token:Option<&str>) -> NativeActivity { NativeActivity { agent:None,id:id.into(),title:"San Diego".into(),state,updated:3,pane:None,completion:token.map(str::to_owned),body:None } }
     #[test]
     fn completion_title_is_stable_and_conversation_details_and_route_are_preserved() {
         let mut finished = row("park", AgentState::Idle, Some("a"));
         finished.body = Some("Walk ready".into());
-        let ServerMsg::DevinNotify { host, session, title, body } = completion_notice("laptop", "Test Mac", finished) else { panic!("expected completion") };
+        let ServerMsg::NativeNotify { host, session, title, body } = completion_notice("laptop", "Test Mac", finished) else { panic!("expected completion") };
         assert_eq!((host.as_str(), session.as_str()), ("laptop", "park"));
         assert_eq!(title, "Devin (Test Mac): 完成");
         assert_eq!(body, "San Diego\nWalk ready");
@@ -145,4 +175,20 @@ mod tests {
         resumed.apply(&[row("park",AgentState::Working,None)],5000);
         assert_eq!(resumed.apply(&[row("park",AgentState::Idle,Some("b"))],6000).len(),1);
     }
+    #[test]
+    fn reconnect_recovers_active_snapshot_and_history_is_bounded_without_replaying() {
+        let mut c=Checkpoint::default();
+        let busy=row("park",AgentState::Working,None);
+        assert!(c.apply(&[busy.clone()],1000).is_empty());
+        let mut c:Checkpoint=serde_json::from_value(serde_json::to_value(c).unwrap()).unwrap();
+        assert!(c.apply(&[busy],2000).is_empty());
+        for n in 0..35 {
+            c.apply(&[row("park",AgentState::Working,None)],3000+n*2000);
+            assert_eq!(c.apply(&[row("park",AgentState::Idle,Some(&format!("turn-{n}")))],4000+n*2000).len(),1);
+        }
+        assert_eq!(c.history.len(),30);
+        assert_eq!(c.history[0].completion.as_deref(),Some("turn-34"));
+        assert!(c.apply(&[row("park",AgentState::Idle,Some("turn-34"))],100_000).is_empty());
+    }
+
 }

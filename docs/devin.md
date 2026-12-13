@@ -76,10 +76,31 @@ Native summary nodes also link to the previous conversation head through
 links, so summarizing context does not hide older saved turns. Only explicit
 links within the selected session are followed; unrelated forks are excluded.
 
-## Passive Mac activity and Android notifications
+## Native conversations and notifications
 
-The Hub starts one read-only status observer through each connected Mac's existing SSH/node transport, including Macs added later. It observes the native session database and process/pane identities, without attaching to a terminal, force-opening sessions, installing hooks, changing ACP configuration or sending input. Missing Devin stores are rechecked slowly. SSH stdin EOF stops the observer, and disconnected/stalled observers are marked unavailable and retried.
+On connected Macs, the sidebar and Overview now expose **Native conversations**.
+This read-only page shows active Devin, Codex and Antigravity conversations and
+up to 30 recent completion notices per machine. The Apple icon follows the theme.
+Cards and history entries explain that native conversations must be operated on
+the computer; completion notifications open the Hub overview. Existing direct
+Devin chat URLs remain available for previously opened terminal handoffs.
 
-Active owners are checked every two seconds, inactive stores every ten seconds, and absent stores every thirty seconds. The observer opens SQLite in read-only/query-only mode, uses short bounded read transactions and follows only selected branch tails. Unchanged records are cached; only changed status snapshots and a thirty-second heartbeat cross SSH. No terminal output or full history is streamed. Discovery is bounded to 512 recent sessions plus all live owners.
+The Hub owns one passive observer through each Mac's existing SSH transport.
+It reads Devin's selected message branch, Codex's turn history and native writer
+locks, and Antigravity's summary/step records and presence locks. It never attaches
+to a terminal, writes an agent database, resumes an agent, or installs hooks.
+Current snapshots recover already-running work after reconnect; observing a start
+event is not required. An absent writer, failed read or interrupted turn is never
+successful completion. Antigravity background work keeps a conversation active.
 
-A final assistant stop/end-turn with no tool calls is completed. Unfinished work with a live native owner is working; vanished owners, malformed records and missing evidence are unknown, never successful completion. The Hub persists completion message identities per machine/session: first discovery does not announce old history, ownership handoffs do not count twice, and newly completed turns use the existing resumable notification journal. Android merges these sessions into the active count, replaces corresponding terminal-based Devin entries, and opens completion notifications at the native conversation route.
+Live checks run every two seconds, idle checks every five seconds. Startup reads
+are bounded and subsequent transcript reads are incremental. Only changed rows,
+removals and a 30-second heartbeat cross SSH. Native identities reconcile with
+terminal panes so the phone does not count both. Completion identities and the
+last 30 notices are persisted by the Hub; first discovery does not alert old
+history, and reconnect does not replay the same completion.
+
+The Native conversations menu mutes that machine's native notices and live capsule
+activity in all channels. This preference is separate from machine/session mute;
+machine mute takes precedence. The Android wrapper only renders the Hub's filtered
+native snapshot and notification title/preview; it does not poll agent stores.

@@ -318,3 +318,23 @@ Inline code: ` + '`\\E \\Reg`' + '\n\n```tex\n\\E \\Reg\n```'} />)
   expect(container.querySelector('p code')?.textContent).toBe('\\E \\Reg')
   expect(container.querySelector('pre code')?.textContent).toBe('\\E \\Reg\n')
 })
+
+
+test('display cases inside a nested list retain list indentation and render the whole equation', async () => {
+  const source = String.raw`1. San Diego itinerary:
+   - **Travel time comparison**:
+     $$T = O\!\left(d\cdot
+     \begin{cases}
+       1, & \text{walk},\\
+       \sqrt{2}, & \text{tram}.
+     \end{cases}\right)$$
+   - After the equation.
+
+         literal $$not math$$`;
+  const { container } = render(<Markdown text={source} />)
+  await waitFor(() => expect(container.querySelectorAll('.katex-display')).toHaveLength(1))
+  expect(container.querySelector('.katex-error')).toBeNull()
+  expect(container.querySelector('annotation')?.textContent).toContain('\\end{cases}\\right)')
+  expect(container.textContent).toContain('After the equation.')
+  expect(container.querySelector('pre code')?.textContent).toContain('literal $$not math$$')
+})

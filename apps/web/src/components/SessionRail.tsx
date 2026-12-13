@@ -1,3 +1,4 @@
+import { hasNative, NativeIcon, nativeMenu } from './NativeConversations.tsx'
 import { Fragment } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { VolumeX, LayoutGrid, Monitor, PanelsTopLeft, Plus, Search, Settings } from 'lucide-react'
@@ -36,7 +37,7 @@ export function SessionRail({ onExpand, onNew, onSearch }: { onExpand: () => voi
             <span className={clsx('absolute right-1.5 bottom-1.5 size-1.5 rounded-full', host.status === 'online' ? 'bg-ok' : 'bg-fg-3')} />
           </NavLink>
         </div>
-        {host.agents.includes('devin') && <Link to={`/m/${encodeURIComponent(host.config.id)}/devin`} aria-label={`${host.config.name} · Devin conversations`} title={`${host.config.name} · Devin conversations`} className={iconClass(loc.pathname.startsWith(`/m/${encodeURIComponent(host.config.id)}/devin`))}><AgentLogo kind="devin" size={20} /></Link>}
+        {hasNative(host) && <Link to={`/m/${encodeURIComponent(host.config.id)}/native`} aria-label={`${host.config.name} · Native conversations`} {...contextMenu(() => nativeMenu(host.config.id))} title={`${host.config.name} · Native conversations`} className={iconClass(loc.pathname.startsWith(`/m/${encodeURIComponent(host.config.id)}/native`))}><NativeIcon size={20} /></Link>}
         {allPanes([host]).map((r) => {
           const href = paneHref(host.config.id, r.pane.id)
           const label = `${host.config.name} · ${r.session.name}:${r.window.index} · ${r.pane.agent ? paneTitle(r) : terminalName(r) ?? r.pane.command}`

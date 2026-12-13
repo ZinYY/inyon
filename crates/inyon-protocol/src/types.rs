@@ -1123,10 +1123,13 @@ pub struct PageMarker {
     pub created: u64,
 }
 
-/// Passive native Devin activity, independent of App/CLI ownership.
+/// Passive native agent activity, independent of App/CLI ownership.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct DevinActivity {
+pub struct NativeActivity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent: Option<AgentKind>,
     pub id: String,
     pub title: String,
     pub state: AgentState,
@@ -1223,10 +1226,10 @@ pub enum ServerMsg {
     /// page's name; `body` says how far it is, as "8 of 12 done · Payment sheet".
     #[serde(rename = "page.notify")]
     PageNotify { host: String, slug: String, title: String, body: String },
-    #[serde(rename = "devin.status")]
-    DevinStatus { host: String, online: bool, sessions: Vec<DevinActivity> },
-    #[serde(rename = "devin.notify")]
-    DevinNotify { host: String, session: String, title: String, body: String },
+    #[serde(rename = "native.status")]
+    NativeStatus { host: String, online: bool, sessions: Vec<NativeActivity>, #[serde(default)] #[ts(optional)] history: Vec<NativeActivity>, #[serde(default)] #[ts(optional)] muted: bool },
+    #[serde(rename = "native.notify")]
+    NativeNotify { host: String, session: String, title: String, body: String },
     #[serde(rename = "notification.event")]
     NotificationEvent { cursor: String, at: u64, replay: bool, event: Box<ServerMsg> },
     #[serde(rename = "notification.sync")]

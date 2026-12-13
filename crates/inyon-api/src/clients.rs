@@ -48,7 +48,7 @@ impl Subscriber for Client {
 /// Native monitors receive ready-to-display state; web overviews keep every session.
 /// Keep filtering here so SSE and the older WebSocket compatibility transport agree.
 fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
-    if !matches!(msg, ServerMsg::Overview { .. } | ServerMsg::DevinStatus { .. }) { return None; }
+    if !matches!(msg, ServerMsg::Overview { .. } | ServerMsg::NativeStatus { .. }) { return None; }
     let org = organize::get();
     let machine_muted = |host: &str| org.muted_hosts.iter().flatten().any(|id| id == host);
     let muted = |host: &str, pane: &str, conv: Option<&str>| machine_muted(host) || org.sessions.iter().any(|m|
@@ -60,7 +60,7 @@ fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
             hosts.retain(|h| !machine_muted(&h.config.id));
             for h in &mut hosts {
                 for s in &mut h.sessions { for w in &mut s.windows {
-                    w.panes.retain(|p| !muted(&h.config.id, &p.id, p.agent.as_ref().and_then(|a| a.session_id.as_deref())));
+                    w.panes.retain(|p| !(organize::native_muted(&h.config.id) && p.agent.as_ref().is_some_and(|a| crate::devin_status::owns(&h.config.id, &p.id, a.kind))) && !muted(&h.config.id, &p.id, p.agent.as_ref().and_then(|a| a.session_id.as_deref())));
                     for p in &mut w.panes {
                         if let Some(a) = &mut p.agent {
                             if agy_background_active(a) { a.state = inyon_protocol::AgentState::Working; }
@@ -70,9 +70,9 @@ fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
             }
             Some(ServerMsg::Overview { hosts, organize: organize.clone() })
         }
-        ServerMsg::DevinStatus { host, online, sessions } => Some(ServerMsg::DevinStatus {
-            host: host.clone(), online: *online && !machine_muted(host),
-            sessions: sessions.iter().filter(|s| !muted(host, s.pane.as_deref().unwrap_or(""), Some(&s.id))).cloned().collect(),
+        ServerMsg::NativeStatus { host, online, sessions, history: _, muted: _ } => Some(ServerMsg::NativeStatus {
+            host: host.clone(), online: *online && !organize::native_muted(host), history: vec![], muted: organize::native_muted(host),
+            sessions: sessions.iter().filter(|s| s.pane.is_none() && !organize::native_muted(host) && !muted(host, s.pane.as_deref().unwrap_or(""), Some(&s.id))).cloned().collect(),
         }),
         _ => None,
     }
@@ -305,7 +305,7 @@ pub fn listen() {
             }
         }
         RegistryEvent::Notify { host, pane, kind, title, body, agent } => {
-            if *kind == Kind::Done && *agent == Some(inyon_protocol::AgentKind::Devin) && crate::devin_status::owns(host) { return; }
+            if *kind == Kind::Done && agent.is_some_and(|a| crate::devin_status::owns(host, pane, a)) { return; }
             let sent = Rc::new(Cell::new(false));
             let n = {
                 let (host, pane, title, agent, kind) = (host.clone(), pane.clone(), title.clone(), *agent, *kind);

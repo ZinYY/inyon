@@ -18,7 +18,7 @@ test('collapse preserves reachable computers and sessions, and persists across n
   fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
   const rail = screen.getByRole('complementary', { name: 'Collapsed sidebar' })
   expect(within(rail).getByRole('link', { name: 'laptop' }).getAttribute('href')).toBe('/machines/laptop')
-  expect(within(rail).getByRole('link', { name: /Devin conversations/ }).getAttribute('href')).toBe('/m/studio/devin')
+  expect(within(rail).getByRole('link', { name: /Native conversations/ }).getAttribute('href')).toBe('/m/studio/native')
   fireEvent.click(within(rail).getByRole('link', { name: /San Diego walk/ }))
   expect(screen.getByText('Session content')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeTruthy()

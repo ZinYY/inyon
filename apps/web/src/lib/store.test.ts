@@ -323,12 +323,12 @@ describe('notify', () => {
     const posted: any[] = []
     ;(window as any).Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: { InyonDevice: { postNotification: async (o: any) => void posted.push(o) } } }
     history.pushState({}, '', '/m/mac/devin/park')
-    const message = { t: 'devin.notify' as const, host: 'mac', session: 'park', title: 'Devin (Test Mac): 完成', body: 'Walk ready' }
+    const message = { t: 'native.notify' as const, host: 'mac', session: 'park', title: 'Devin (Test Mac): 完成', body: 'Walk ready' }
     try {
       emit(message)
       await Promise.resolve()
-      expect(useStore.getState().toasts[0]).toMatchObject({ href: '/m/mac/devin/park', agent: 'devin' })
-      expect(posted).toEqual([{ title: 'Devin (Test Mac): 完成', body: 'Walk ready', href: '/m/mac/devin/park', tag: 'devin:mac:park', kind: 'done' }])
+      expect(useStore.getState().toasts[0]).toMatchObject({ href: '/?native=mac' })
+      expect(posted).toEqual([{ title: 'Devin (Test Mac): 完成', body: 'Walk ready', href: '/?native=mac', tag: 'devin:mac:park', kind: 'done' }])
       useStore.getState().setSettings({ notifyDone: false })
       emit(message)
       expect(posted).toHaveLength(1)
@@ -554,7 +554,7 @@ test('hub mute suppresses session and Devin notices and removes an existing toas
   expect(useStore.getState().toasts).toHaveLength(0)
   emit(notice)
   emit({ ...notice, kind: 'waiting' })
-  emit({ t: 'devin.notify', host: 'box', session: 'devin-one', title: 'Devin', body: 'Done' })
+  emit({ t: 'native.notify', host: 'box', session: 'devin-one', title: 'Devin', body: 'Done' })
   emit({ t: 'companion.reply', host: 'box', pane: '%1', id: 'mute-companion', at: 1, text: 'Done', error: false })
   expect(useStore.getState().toasts).toHaveLength(0)
   emit({ t: 'overview', hosts: [host('box')], organize: { ...organize, sessions: [] } })
@@ -572,7 +572,7 @@ test('machine mute suppresses online/offline, future sessions, pages and Devin w
   expect(useStore.getState().toasts).toHaveLength(0)
   for (const kind of ['done', 'waiting', 'online', 'offline'] as const)
     emit({ t: 'notify', host: 'box', pane: '%future', kind, title: 'San Diego', body: 'Ready' })
-  emit({ t: 'devin.notify', host: 'box', session: 'future', title: 'Devin', body: 'Ready' })
+  emit({ t: 'native.notify', host: 'box', session: 'future', title: 'Devin', body: 'Ready' })
   emit({ t: 'page.notify', host: 'box', slug: 'trip', title: 'San Diego', body: 'Ready' })
   emit({ t: 'companion.reply', host: 'box', pane: '%future', id: 'machine-muted-reply', at: 1, text: 'Ready' })
   expect(useStore.getState().toasts).toHaveLength(0)

@@ -212,13 +212,27 @@ pub fn mute_machine(host: &str, muted: bool) -> HubResult<()> {
     })
 }
 
+pub fn native_muted(host: &str) -> bool {
+    machine_muted(host) || with(|st| st.org.muted_native_hosts.iter().flatten().any(|id| id == host))
+}
+pub fn mute_native(host: &str, muted: bool) -> HubResult<()> {
+    if registry().get(host).is_none() { return Err(http(404, format!("Unknown machine: {host}"))); }
+    change(|org| {
+        let mut hosts = org.muted_native_hosts.take().unwrap_or_default();
+        hosts.retain(|id| id != host);
+        if muted { hosts.push(host.to_owned()); }
+        org.muted_native_hosts = (!hosts.is_empty()).then_some(hosts);
+        Ok(())
+    })
+}
+
 /// A notification can use either its live pane or its native conversation identity.
 /// Reconcile only for a host with muted marks, including the first event after restart.
 pub fn notification_muted(msg: &inyon_protocol::ServerMsg) -> bool {
     use inyon_protocol::ServerMsg;
     let (host, pane, conv) = match msg {
         ServerMsg::Notify { host, pane, .. } | ServerMsg::CompanionReply { host, pane, .. } => (host, Some(pane.as_str()), None),
-        ServerMsg::DevinNotify { host, session, .. } => (host, None, Some(session.as_str())),
+        ServerMsg::NativeNotify { host, session, .. } => { if native_muted(host) { return true; } (host, None, Some(session.as_str())) },
         ServerMsg::PageNotify { host, .. } => (host, None, None),
         _ => return false,
     };

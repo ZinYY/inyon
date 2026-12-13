@@ -133,6 +133,8 @@ pub struct Rows {
     pub pages: Option<Vec<PageEntry>>,
     #[serde(rename = "mutedHosts")]
     pub muted_hosts: Option<Vec<String>>,
+    #[serde(rename = "mutedNativeHosts")]
+    pub muted_native_hosts: Option<Vec<String>>,
 }
 
 /// Row keys, by collection, for `remove`.
@@ -154,6 +156,8 @@ pub struct Keys {
     pub pages: Option<Vec<String>>,
     #[serde(rename = "mutedHosts")]
     pub muted_hosts: Option<Vec<String>>,
+    #[serde(rename = "mutedNativeHosts")]
+    pub muted_native_hosts: Option<Vec<String>>,
 }
 
 /// The unsent message for a pane, shared by every device and the terminal's input box.

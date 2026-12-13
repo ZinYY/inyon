@@ -309,6 +309,7 @@ impl Organize2 {
                     prompts: r.prompts.clone().filter(|l| !l.is_empty()),
                     sleep: r.sleep.clone().filter(|l| !l.is_empty()),
                     muted_hosts: r.muted_hosts.clone().filter(|l| !l.is_empty()),
+                    muted_native_hosts: r.muted_native_hosts.clone().filter(|l| !l.is_empty()),
                 };
                 changed = true;
             }
@@ -324,6 +325,7 @@ impl Organize2 {
                 changed |= patch_opt(&mut org.prompts, |q| q.id.clone(), rm.prompts.as_deref(), rp.prompts.as_deref(), ap.prompts.as_deref());
                 changed |= patch_opt(&mut org.sleep, |r| r.scope.clone(), rm.sleep.as_deref(), rp.sleep.as_deref(), ap.sleep.as_deref());
                 changed |= patch_opt(&mut org.muted_hosts, |r| r.clone(), rm.muted_hosts.as_deref(), rp.muted_hosts.as_deref(), ap.muted_hosts.as_deref());
+                changed |= patch_opt(&mut org.muted_native_hosts, |r| r.clone(), rm.muted_native_hosts.as_deref(), rp.muted_native_hosts.as_deref(), ap.muted_native_hosts.as_deref());
             }
             _ => {}
         });

@@ -107,7 +107,7 @@ interface Store {
   /** the overview is the copy kept on this device, not yet confirmed by the hub */
   hostsStale: boolean
   /** Passive Devin state supplied by the Hub; never inferred from browser timers. */
-  devin: Record<string, Extract<ServerMsg, { t: 'devin.status' }>>
+  devin: Record<string, Extract<ServerMsg, { t: 'native.status' }>>
   /** pins, parking, snoozes, tags and notes, every hub's as one (from 0.24; empty from an older hub) */
   organize: Organize
   chats: Record<string, ChatState>
@@ -265,7 +265,7 @@ if (remembered) rememberSources(remembered)
 
 function onMessage(m: Tagged) {
   switch (m.t) {
-    case 'devin.status':
+    case 'native.status':
       useStore.setState((s) => ({ devin: { ...s.devin, [m.host]: m } }))
       break
     case 'overview': {
@@ -333,7 +333,7 @@ function onMessage(m: Tagged) {
     case 'page.notify':
       pageNotify(m)
       break
-    case 'devin.notify':
+    case 'native.notify':
       devinNotify(m)
       break
     case 'companion.reply':
@@ -367,7 +367,15 @@ useStore.subscribe((state, previous) => {
     }
   }
   const mutedHosts = state.organize.mutedHosts ?? []
-  const mutedHref = (href: string) => mutedHosts.some((host) => {
+  for (const host of new Set([...mutedHosts, ...(state.organize.mutedNativeHosts ?? [])])) {
+    const native = state.devin[host]
+    for (const row of [...(native?.sessions ?? []), ...(native?.history ?? [])]) {
+      const tag = `devin:${host}:${row.id}`
+      void closeBrowserNotification(tag)
+      if (isNative()) void clearNativeNotification(tag)
+    }
+  }
+  const mutedHref = (href: string) => [...mutedHosts, ...(state.organize.mutedNativeHosts ?? [])].some((host) => href === `/?native=${encodeURIComponent(host)}`) || mutedHosts.some((host) => {
     const id = encodeURIComponent(host)
     return href === `/machines/${id}` || href.startsWith(`/m/${id}/`) || href.startsWith(`/pages/${id}/`)
   })
@@ -407,10 +415,10 @@ function systemNotice(title: string, body: string, href: string, tag: string, ki
   else void showBrowserNotification(title, body, href, tag, kind)
 }
 
-function devinNotify(m: Extract<ServerMsg, { t: 'devin.notify' }>) {
-  if (!useStore.getState().settings.notifyDone || sessionMuted(m.host, undefined, m.session)) return
-  const href = `/m/${encodeURIComponent(m.host)}/devin/${encodeURIComponent(m.session)}`
-  toast({ title: m.title, body: m.body, tone: 'success', href, agent: 'devin' })
+function devinNotify(m: Extract<ServerMsg, { t: 'native.notify' }>) {
+  if (!useStore.getState().settings.notifyDone || sessionMuted(m.host, undefined, m.session) || useStore.getState().organize.mutedNativeHosts?.includes(m.host)) return
+  const href = `/?native=${encodeURIComponent(m.host)}`
+  toast({ title: m.title, body: m.body, tone: 'success', href })
   systemNotice(m.title, m.body, href, `devin:${m.host}:${m.session}`, 'done')
 }
 
@@ -557,7 +565,7 @@ socket.onChatClosed((key) => {
     if (c && !socket.watching(key)) patchChat(key, () => ({ items: [], hasMore: false, loaded: false, screen: undefined, ...(c.info && { info: { ...c.info, goal: undefined, queue: [] } }) }))
   }, 60_000))
 })
-socket.onStatus((connected) => useStore.setState({ connected, ...(!connected && { devin: {} }) }))
+socket.onStatus((connected) => useStore.setState({ connected,  }))
 // signing out takes the device's copies with it
 window.addEventListener('inyon:signed-out', () => {
   clearSnapshots()

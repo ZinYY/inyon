@@ -1132,14 +1132,14 @@ v: number, sessions: Array<SessionMark>, projects: Array<Project>, groups: Array
 /**
  * from version 2
  */
-sends?: Array<DelayedSend>, prompts?: Array<SavedPrompt>, sleep?: Array<SleepRule>, mutedHosts?: Array<string>, };
+sends?: Array<DelayedSend>, prompts?: Array<SavedPrompt>, sleep?: Array<SleepRule>, mutedHosts?: Array<string>, mutedNativeHosts?: Array<string>, };
 
 /**
- * Passive native Devin activity, independent of App/CLI ownership.
+ * Passive native agent activity, independent of App/CLI ownership.
  */
-export type DevinActivity = { id: string, title: string, state: AgentState, updated: number, pane: string | null, completion: string | null, body: string | null, };
+export type NativeActivity = { agent?: AgentKind, id: string, title: string, state: AgentState, updated: number, pane: string | null, completion: string | null, body: string | null, };
 
-export type ServerMsg = { "t": "overview", hosts: Array<HostState>, organize?: Organize, } | { "t": "chat.reset", key: string, info: ChatInfo, items: Array<ChatItem>, hasMore: boolean, } | { "t": "chat.append", key: string, items: Array<ChatItem>, } | { "t": "chat.more", key: string, items: Array<ChatItem>, hasMore: boolean, } | { "t": "chat.info", key: string, info: ChatInfo, } | { "t": "chat.screen", key: string, screen: ScreenState, } | { "t": "chat.live", key: string, items: Array<LiveItem>, } | { "t": "chat.progress", key: string, done: number, total: number, } | { "t": "chat.draft", key: string, text: string, source: DraftSource, at: number, } | { "t": "term.data", id: string, d: string, } | { "t": "term.exit", id: string, reason?: string, } | { "t": "notify", host: string, pane: string, kind: NotifyKind, title: string, body: string, agent?: AgentKind, } | { "t": "page.notify", host: string, slug: string, title: string, body: string, } | { "t": "devin.status", host: string, online: boolean, sessions: Array<DevinActivity>, } | { "t": "devin.notify", host: string, session: string, title: string, body: string, } | { "t": "notification.event", cursor: string, at: number, replay: boolean, event: ServerMsg, } | { "t": "notification.sync", cursor: string, gap: boolean, } | { "t": "pong" } | { "t": "companion.reply", id: string, host: string, pane: string, text: string, error?: boolean, at: number, };
+export type ServerMsg = { "t": "overview", hosts: Array<HostState>, organize?: Organize, } | { "t": "chat.reset", key: string, info: ChatInfo, items: Array<ChatItem>, hasMore: boolean, } | { "t": "chat.append", key: string, items: Array<ChatItem>, } | { "t": "chat.more", key: string, items: Array<ChatItem>, hasMore: boolean, } | { "t": "chat.info", key: string, info: ChatInfo, } | { "t": "chat.screen", key: string, screen: ScreenState, } | { "t": "chat.live", key: string, items: Array<LiveItem>, } | { "t": "chat.progress", key: string, done: number, total: number, } | { "t": "chat.draft", key: string, text: string, source: DraftSource, at: number, } | { "t": "term.data", id: string, d: string, } | { "t": "term.exit", id: string, reason?: string, } | { "t": "notify", host: string, pane: string, kind: NotifyKind, title: string, body: string, agent?: AgentKind, } | { "t": "page.notify", host: string, slug: string, title: string, body: string, } | { "t": "native.status", host: string, online: boolean, sessions: Array<NativeActivity>, history?: Array<NativeActivity>, muted?: boolean, } | { "t": "native.notify", host: string, session: string, title: string, body: string, } | { "t": "notification.event", cursor: string, at: number, replay: boolean, event: ServerMsg, } | { "t": "notification.sync", cursor: string, gap: boolean, } | { "t": "pong" } | { "t": "companion.reply", id: string, host: string, pane: string, text: string, error?: boolean, at: number, };
 
 /**
  * How a large frame is compressed: raw DEFLATE (RFC 1951), sent as a binary WebSocket message.
@@ -1199,12 +1199,12 @@ export type QueueKind = "held" | "send" | "agent";
  * stream has `sessions`, `projects`, `groups`, `spaces`, `sends` and `prompts` (each keyed by
  * `id`) and `sleep` (keyed by `scope`); the pages stream has `pages` (keyed by [`page_key`]).
  */
-export type Rows = { hosts?: Array<HostState>, items?: Array<ChatItem>, live?: Array<LiveItem>, queue?: Array<QueuedMsg>, sessions?: Array<SessionMark>, projects?: Array<Project>, groups?: Array<ProjectGroup>, spaces?: Array<Space>, sends?: Array<DelayedSend>, prompts?: Array<SavedPrompt>, sleep?: Array<SleepRule>, pages?: Array<PageEntry>, mutedHosts?: Array<string>, };
+export type Rows = { hosts?: Array<HostState>, items?: Array<ChatItem>, live?: Array<LiveItem>, queue?: Array<QueuedMsg>, sessions?: Array<SessionMark>, projects?: Array<Project>, groups?: Array<ProjectGroup>, spaces?: Array<Space>, sends?: Array<DelayedSend>, prompts?: Array<SavedPrompt>, sleep?: Array<SleepRule>, pages?: Array<PageEntry>, mutedHosts?: Array<string>, mutedNativeHosts?: Array<string>, };
 
 /**
  * Row keys, by collection, for `remove`.
  */
-export type Keys = { hosts?: Array<string>, items?: Array<number>, live?: Array<string>, queue?: Array<string>, sessions?: Array<string>, projects?: Array<string>, groups?: Array<string>, spaces?: Array<string>, sends?: Array<string>, prompts?: Array<string>, sleep?: Array<string>, pages?: Array<string>, mutedHosts?: Array<string>, };
+export type Keys = { hosts?: Array<string>, items?: Array<number>, live?: Array<string>, queue?: Array<string>, sessions?: Array<string>, projects?: Array<string>, groups?: Array<string>, spaces?: Array<string>, sends?: Array<string>, prompts?: Array<string>, sleep?: Array<string>, pages?: Array<string>, mutedHosts?: Array<string>, mutedNativeHosts?: Array<string>, };
 
 /**
  * The unsent message for a pane, shared by every device and the terminal's input box.

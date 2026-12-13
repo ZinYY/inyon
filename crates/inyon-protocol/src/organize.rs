@@ -257,6 +257,8 @@ pub struct Organize {
     pub sleep: Option<Vec<SleepRule>>,
     #[serde(rename = "mutedHosts")]
     pub muted_hosts: Option<Vec<String>>,
+    #[serde(rename = "mutedNativeHosts")]
+    pub muted_native_hosts: Option<Vec<String>>,
 }
 
 /// JavaScript's `s.length`: what the limits count.

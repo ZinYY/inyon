@@ -17,7 +17,7 @@ const open = () => render(<MemoryRouter initialEntries={['/m/example/devin/test-
 beforeEach(() => { api.devinRead.mockResolvedValue(saved); useStore.setState({ connected: true, devin: {} }) })
 
 const activity = (state: 'working' | 'idle' | 'unknown', online = true) => {
-  useStore.setState({ devin: { example: { t: 'devin.status', host: 'example', online, sessions: [
+  useStore.setState({ devin: { example: { t: 'native.status', host: 'example', online, sessions: [
     { id: 'test-chat', title: 'Saved conversation', state, updated: 1, pane: null, completion: null, body: null },
   ] } } })
 }

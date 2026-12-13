@@ -278,7 +278,7 @@ fn mute_is_hub_owned_filters_all_notice_delivery_and_native_status_but_not_web_o
         let event = |pane: &str, kind| ServerMsg::Notify { host:"h".into(),pane:pane.into(),kind,title:"San Diego".into(),body:"Balboa Park".into(),agent:None };
         let done=event("%7", inyon_protocol::NotifyKind::Done);
         let waiting=event("%7", inyon_protocol::NotifyKind::Waiting);
-        let devin=ServerMsg::DevinNotify {host:"h".into(),session:"conv-7".into(),title:"Devin".into(),body:"San Diego itinerary".into()};
+        let devin=ServerMsg::NativeNotify {host:"h".into(),session:"conv-7".into(),title:"Devin".into(),body:"San Diego itinerary".into()};
         web.borrow_mut().clear();native.borrow_mut().clear();push.borrow_mut().clear();
         for e in [&done,&waiting,&devin] {
             crate::clients::announce(e);
@@ -288,13 +288,13 @@ fn mute_is_hub_owned_filters_all_notice_delivery_and_native_status_but_not_web_o
         assert!(web.borrow().is_empty());assert!(native.borrow().is_empty());assert!(push.borrow().is_empty());
         assert!(crate::notifications::resume(Some(&cursor)).0.is_empty(), "mute leaves no replay backlog");
         // Native Devin rows also follow the same conversation mark, even without a live pane.
-        let ds:ServerMsg=serde_json::from_value(json!({"t":"devin.status","host":"h","online":true,"sessions":[
+        let ds:ServerMsg=serde_json::from_value(json!({"t":"native.status","host":"h","online":true,"sessions":[
             {"id":"conv-7","title":"Muted","state":"working","updated":1},
             {"id":"other","title":"Visible","state":"working","updated":1}
         ]})).unwrap();
         crate::clients::announce(&ds);
-        match native.borrow().last().unwrap() { ServerMsg::DevinStatus{sessions,..} => assert_eq!(sessions.iter().map(|s|s.id.as_str()).collect::<Vec<_>>(), vec!["other"]),_=>panic!() }
-        match web.borrow().last().unwrap() { ServerMsg::DevinStatus{sessions,..} => assert_eq!(sessions.len(),2),_=>panic!() }
+        match native.borrow().last().unwrap() { ServerMsg::NativeStatus{sessions,..} => assert_eq!(sessions.iter().map(|s|s.id.as_str()).collect::<Vec<_>>(), vec!["other"]),_=>panic!() }
+        match web.borrow().last().unwrap() { ServerMsg::NativeStatus{sessions,..} => assert_eq!(sessions.len(),2),_=>panic!() }
         ask(&r,"PATCH","/api/hosts/h/panes/7/organize",json!({"muted":false})).await;
         assert_eq!(panes(&native),vec!["%7","%8"]);
         crate::clients::announce(&done);
@@ -336,7 +336,7 @@ fn machine_mute_covers_every_channel_future_sessions_offline_hosts_and_preserves
             serde_json::from_value(json!({"t":"notify","host":"h","pane":if *kind=="done" || *kind=="waiting" {"%future"} else {""},"kind":kind,"title":"San Diego","body":"Balboa Park"})).unwrap()).collect();
         events.extend([
             serde_json::from_value(json!({"t":"page.notify","host":"h","slug":"trip","title":"San Diego","body":"Ready"})).unwrap(),
-            serde_json::from_value(json!({"t":"devin.notify","host":"h","session":"future-devin","title":"Devin","body":"Ready"})).unwrap(),
+            serde_json::from_value(json!({"t":"native.notify","host":"h","session":"future-devin","title":"Devin","body":"Ready"})).unwrap(),
             serde_json::from_value(json!({"t":"companion.reply","host":"h","pane":"%future","id":"reply","at":1,"text":"Ready"})).unwrap(),
         ]);
         web.borrow_mut().clear(); native.borrow_mut().clear(); push.borrow_mut().clear();
@@ -347,10 +347,10 @@ fn machine_mute_covers_every_channel_future_sessions_offline_hosts_and_preserves
             assert!(!crate::notifications::replayable(e,&[machine()]));
         }
         assert!(web.borrow().is_empty()); assert!(native.borrow().is_empty()); assert!(push.borrow().is_empty());
-        let status: ServerMsg=serde_json::from_value(json!({"t":"devin.status","host":"h","online":true,"sessions":[{"id":"future-devin","title":"San Diego","state":"working","updated":1}]})).unwrap();
+        let status: ServerMsg=serde_json::from_value(json!({"t":"native.status","host":"h","online":true,"sessions":[{"id":"future-devin","title":"San Diego","state":"working","updated":1}]})).unwrap();
         crate::clients::announce(&status);
-        match native.borrow().last().unwrap() { ServerMsg::DevinStatus{online,sessions,..}=> {assert!(!online);assert!(sessions.is_empty());}, _=>panic!() }
-        match web.borrow().last().unwrap() { ServerMsg::DevinStatus{online,sessions,..}=> {assert!(*online);assert_eq!(sessions.len(),1);}, _=>panic!() }
+        match native.borrow().last().unwrap() { ServerMsg::NativeStatus{online,sessions,..}=> {assert!(!online);assert!(sessions.is_empty());}, _=>panic!() }
+        match web.borrow().last().unwrap() { ServerMsg::NativeStatus{online,sessions,..}=> {assert!(*online);assert_eq!(sessions.len(),1);}, _=>panic!() }
         // No SSH request is needed, including when the muted machine is offline.
         registry().get("h").unwrap().borrow_mut().state.status=inyon_protocol::HostStatus::Error;
         assert_eq!(ask(&r,"PUT","/api/hosts/h/mute",json!({"muted":false})).await.0,200);

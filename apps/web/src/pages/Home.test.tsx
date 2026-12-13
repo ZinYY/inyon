@@ -27,17 +27,17 @@ test('Devin library follows passive working and idle state without stale activit
   const machine = host('laptop', { agents: ['devin'], panes: [] })
   useStore.setState({ hosts: [machine] })
   await home()
-  const card = () => screen.getByRole('link', { name: /Devin conversations/ })
+  const card = () => screen.getByRole('link', { name: /Native conversations/ })
   expect(card().textContent).toContain('Checking')
   const session = { id: 'park', title: 'San Diego', state: 'working' as const, updated: 1, pane: null, completion: null, body: null }
-  act(() => emit({ t: 'devin.status', host: 'laptop', online: true, sessions: [session] }))
+  act(() => emit({ t: 'native.status', host: 'laptop', online: true, sessions: [session] }))
   expect(card().textContent).toContain('Working')
   expect(card().textContent).toContain('1 working')
-  act(() => emit({ t: 'devin.status', host: 'laptop', online: true, sessions: [{ ...session, state: 'idle' }] }))
+  act(() => emit({ t: 'native.status', host: 'laptop', online: true, sessions: [{ ...session, state: 'idle' }] }))
   expect(card().textContent).toContain('Idle')
   act(() => setSocketUp(false))
   expect(card().textContent).toContain('Checking')
-  act(() => { setSocketUp(true); emit({ t: 'devin.status', host: 'laptop', online: false, sessions: [] }) })
+  act(() => { setSocketUp(true); emit({ t: 'native.status', host: 'laptop', online: false, sessions: [] }) })
   expect(card().textContent).toContain('Status unavailable')
   act(() => useStore.setState({ hosts: [{ ...machine, status: 'error' }] }))
   expect(card().textContent).toContain('Offline')
@@ -46,7 +46,7 @@ test('Devin library follows passive working and idle state without stale activit
 test('Overview keeps the Devin library under its machine even without a tmux CLI', async () => {
   useStore.setState({ hosts: [host('laptop', { config: { id: 'laptop', name: 'My MacBook', kind: 'ssh' }, agents: ['devin'], panes: [] })] })
   await home()
-  expect(screen.getByRole('link', { name: /Devin conversations/ }).getAttribute('href')).toBe('/m/laptop/devin')
+  expect(screen.getByRole('link', { name: /Native conversations/ }).getAttribute('href')).toBe('/m/laptop/native')
   expect(screen.getAllByText('My MacBook').length).toBeGreaterThan(0)
 })
 
@@ -54,7 +54,7 @@ test('Overview keeps both Mac Devin libraries while filtering running sessions',
   useStore.setState({ hosts: [host('mac', { agents: ['devin'], panes: [] }), host('mac-mini', { agents: ['devin'], panes: [] }), host('box', { panes: [1, 2, 3, 4].map((n) => agentPane(`%${n}`, 'codex')) })] })
   await home()
   await userEvent.click(screen.getByRole('radio', { name: 'Working' }))
-  expect(screen.getAllByRole('link', { name: /Devin conversations/ }).map((l) => l.getAttribute('href'))).toEqual(['/m/mac/devin', '/m/mac-mini/devin'])
+  expect(screen.getAllByRole('link', { name: /Native conversations/ }).map((l) => l.getAttribute('href'))).toEqual(['/m/mac/native', '/m/mac-mini/native'])
 })
 
 describe('agent sessions', () => {

@@ -1,6 +1,8 @@
+import { nativeHint } from '../components/NativeConversations.tsx'
+import { hasNative, NativeIcon, nativeMenu } from '../components/NativeConversations.tsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { MoreHorizontal, VolumeX, ChevronRight, Pin, Plug, Plus, Search, WifiOff } from 'lucide-react'
 import { useStore } from '../lib/store.ts'
 import { agentPanes, allPanes, loadOverviewFilter, saveOverviewFilter, type OverviewFilter, type PaneRef } from '../lib/overview.ts'
@@ -42,6 +44,8 @@ const busy = (a: AgentPaneInfo) => isBusy(a)
 
 export function Home() {
   const nav = useNavigate()
+  const location = useLocation()
+  useEffect(() => { if (new URLSearchParams(location.search).has('native')) { nativeHint(); nav('/', { replace: true }); } }, [location.search, nav])
   const openSidebar = useOpenSidebar()
   const hosts = useStore((s) => s.hosts)
   const loaded = useStore((s) => s.hostsLoaded)
@@ -96,7 +100,7 @@ export function Home() {
     const groups = groupPanes(hosts, { keep: (r) => rest.has(paneKey(r)) })
     // App history remains reachable even when there is no active tmux CLI.
     for (const host of hosts) {
-      if (host.agents.includes('devin') && !groups.some((g) => g.key === host.config.id) && (!q || `${host.config.name} Devin`.toLowerCase().includes(q.toLowerCase()))) {
+      if (hasNative(host) && !groups.some((g) => g.key === host.config.id) && (!q || `${host.config.name} Devin`.toLowerCase().includes(q.toLowerCase()))) {
         groups.push({ key: host.config.id, host, sessions: [], panes: 0, waiting: 0 })
       }
     }
@@ -117,9 +121,11 @@ export function Home() {
     showAfterOpen.current = false
     showNext()
   }, [parkedOpen])
-  const working = monitored.filter((r) => busy(r.pane.agent!)).length
+  const native = useStore((s) => s.devin)
+  const nativeWorking = Object.entries(native).filter(([id, a]) => connected && a.online && hosts.some((h) => h.config.id === id && h.status === 'online') && !organize.mutedHosts?.includes(id) && !organize.mutedNativeHosts?.includes(id)).flatMap(([, a]) => a.sessions).filter((s) => !s.pane && s.state === 'working').length
+  const working = nativeWorking + monitored.filter((r) => busy(r.pane.agent!)).length
   // the status line tells the two apart: a turn in progress, and work left running behind an idle prompt
-  const inFront = monitored.filter((r) => r.pane.agent!.state === 'working').length
+  const inFront = nativeWorking + monitored.filter((r) => r.pane.agent!.state === 'working').length
   const behind = working - inFront
   // a card being turned on stays, with its spinner, until the machine answers: the hub may report
   // the new state before the request returns, and a card that just vanished says nothing
@@ -324,7 +330,7 @@ export function Home() {
                                   enter=""
                                   className="grid grid-cols-1 gap-3 pt-2 pb-3 sm:grid-cols-[repeat(auto-fill,minmax(300px,1fr))] sm:gap-4"
                                   items={[
-                                    ...(g.host.agents.includes('devin') ? [{ key: `${g.key}:devin-library`, node: <DevinLibraryCard host={g.host} /> }] : []),
+                                    ...(hasNative(g.host) ? [{ key: `${g.key}:devin-library`, node: <DevinLibraryCard host={g.host} /> }] : []),
                                     ...g.sessions.flatMap((sg) => sg.panes).map((r) => ({ key: paneKey(r), node: <SessionCard r={r} showHost={false} /> })),
                                   ]}
                                 />
@@ -336,7 +342,7 @@ export function Home() {
                     </div>
                   ) : (
                     <AnimatedList enter="" className={GRID} items={groups.flatMap((g) => [
-                      ...(g.host.agents.includes('devin') ? [{ key: `${g.key}:devin-library`, node: <DevinLibraryCard host={g.host} /> }] : []),
+                      ...(hasNative(g.host) ? [{ key: `${g.key}:devin-library`, node: <DevinLibraryCard host={g.host} /> }] : []),
                       ...g.sessions.flatMap((sg) => sg.panes).map((r) => ({ key: paneKey(r), node: <SessionCard r={r} /> })),
                     ])} />
                   )

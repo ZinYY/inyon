@@ -365,6 +365,7 @@ struct OrganizeBody {
     prompts: Coll<SavedPrompt>,
     sleep: Coll<SleepRule>,
     muted_hosts: Coll<String>,
+    muted_native_hosts: Coll<String>,
 }
 
 /// A change to each of the organize stream's collections.
@@ -378,6 +379,7 @@ struct OrganizeOps {
     prompts: Ops<SavedPrompt>,
     sleep: Ops<SleepRule>,
     muted_hosts: Ops<String>,
+    muted_native_hosts: Ops<String>,
 }
 
 impl OrganizeBody {
@@ -391,6 +393,7 @@ impl OrganizeBody {
             prompts: Coll::new(gone),
             sleep: Coll::new(gone),
             muted_hosts: Coll::new(gone),
+            muted_native_hosts: Coll::new(gone),
         }
     }
 
@@ -403,6 +406,7 @@ impl OrganizeBody {
         self.prompts.restamp(seq);
         self.sleep.restamp(seq);
         self.muted_hosts.restamp(seq);
+        self.muted_native_hosts.restamp(seq);
     }
 
     fn set(&mut self, org: Organize, seq: u64) -> OrganizeOps {
@@ -415,6 +419,7 @@ impl OrganizeBody {
             prompts: self.prompts.set(org.prompts.unwrap_or_default(), seq),
             sleep: self.sleep.set(org.sleep.unwrap_or_default(), seq),
             muted_hosts: self.muted_hosts.set(org.muted_hosts.unwrap_or_default(), seq),
+            muted_native_hosts: self.muted_native_hosts.set(org.muted_native_hosts.unwrap_or_default(), seq),
         }
     }
 
@@ -429,6 +434,7 @@ impl OrganizeBody {
             prompts: self.prompts.since(from)?,
             sleep: self.sleep.since(from)?,
             muted_hosts: self.muted_hosts.since(from)?,
+            muted_native_hosts: self.muted_native_hosts.since(from)?,
         })
     }
 
@@ -442,6 +448,7 @@ impl OrganizeBody {
             prompts: Some(self.prompts.values().cloned().collect()),
             sleep: Some(self.sleep.values().cloned().collect()),
             muted_hosts: Some(self.muted_hosts.values().cloned().collect()),
+            muted_native_hosts: Some(self.muted_native_hosts.values().cloned().collect()),
             ..Rows::default()
         }
     }
@@ -510,6 +517,7 @@ impl Change {
         put_ops(&mut rm.prompts, &mut rp.prompts, &mut ap.prompts, o.prompts);
         put_ops(&mut rm.sleep, &mut rp.sleep, &mut ap.sleep, o.sleep);
         put_ops(&mut rm.muted_hosts, &mut rp.muted_hosts, &mut ap.muted_hosts, o.muted_hosts);
+        put_ops(&mut rm.muted_native_hosts, &mut rp.muted_native_hosts, &mut ap.muted_native_hosts, o.muted_native_hosts);
     }
 
     fn into_delta(self, stream: &str, epoch: u64, from: u64, seq: u64) -> Delta {

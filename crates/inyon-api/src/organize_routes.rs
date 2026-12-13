@@ -40,6 +40,13 @@ pub fn add(routes: &mut Routes) {
         organize::mute_machine(&r.param("id"), muted)?;
         Ok(ok())
     }))]);
+    guarded(routes, "/api/hosts/:id/native/mute", vec![(M::PUT, h(|mut r| async move {
+        let b = body(&mut r).await?;
+        let muted = b.get("muted").and_then(Value::as_bool)
+            .ok_or_else(|| inyon_core::hosts::http_error::http(400, "muted must be a boolean"))?;
+        organize::mute_native(&r.param("id"), muted)?;
+        Ok(ok())
+    }))]);
     guarded(
         routes,
         "/api/hosts/:id/panes/:pane/organize",

@@ -1,3 +1,4 @@
+import { hasNative, NativeIcon, nativeMenu } from './NativeConversations.tsx'
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import clsx from 'clsx'
@@ -26,6 +27,7 @@ export const TREE_SEARCH_FROM = 8
  * With one machine its level is left out.
  */
 export function SessionTree({ hosts }: { hosts: HostState[] }) {
+  const mutedNative = useStore((s) => s.organize.mutedNativeHosts)
   const mutedHosts = useStore((s) => s.organize.mutedHosts)
   const loc = useLocation()
   const nav = useNavigate()
@@ -33,14 +35,14 @@ export function SessionTree({ hosts }: { hosts: HostState[] }) {
   const [folded, setFolded] = useState(loadFolded)
   // the companion has its own place under Overview
   const all = useMemo(() => groupPanes(hosts, { keep: notCompanion }), [hosts])
-  const libraries = useMemo(() => hosts.filter((h) => h.agents.includes('devin') && matchesQuery(`${h.config.name} Devin conversations saved App CLI history`, q)), [hosts, q])
+  const libraries = useMemo(() => hosts.filter((h) => hasNative(h) && matchesQuery(`${h.config.name} Native conversations Devin Codex AGY saved App CLI history`, q)), [hosts, q])
   const groups = useMemo(() => {
     const groups = [...(q ? groupPanes(hosts, { query: q, keep: notCompanion }) : all)]
     for (const host of libraries) if (!groups.some((g) => g.key === host.config.id)) groups.push({ key: host.config.id, host, sessions: [], panes: 0, waiting: 0 })
     return groups.sort((a, b) => hosts.indexOf(a.host) - hosts.indexOf(b.host))
   }, [hosts, q, all, libraries])
   const total = all.reduce((n, g) => n + g.panes, 0)
-  if (!total && !hosts.some((h) => h.agents.includes('devin'))) return null
+  if (!total && !hosts.some((h) => hasNative(h))) return null
   const oneHost = hosts.length <= 1
   const open = (key: string) => !!q || !folded.has(key)
   const toggle = (key: string) =>
@@ -60,11 +62,11 @@ export function SessionTree({ hosts }: { hosts: HostState[] }) {
       </div>
       {total > TREE_SEARCH_FROM && <FilterInput value={q} onChange={setQ} placeholder="Filter sessions" className="mb-2" />}
       {groups.map((g) => {
-        const libraryHref = `/m/${encodeURIComponent(g.key)}/devin`
-        const library = libraries.includes(g.host) && <Link key={`${g.key}:devin`} to={libraryHref} title={`${g.host.config.name} · Devin conversations`}
+        const libraryHref = `/m/${encodeURIComponent(g.key)}/native`
+        const library = libraries.includes(g.host) && <Link key={`${g.key}:devin`} to={libraryHref} {...contextMenu(() => nativeMenu(g.key))} title={`${g.host.config.name} · Native conversations`}
           className={clsx('relative flex h-8 items-center gap-2 rounded-full pr-3 text-[13px] transition-colors', oneHost ? 'pl-2' : 'pl-7',
             loc.pathname === libraryHref || loc.pathname.startsWith(`${libraryHref}/`) ? 'bg-elev font-medium text-fg shadow-card ring-1 ring-line' : 'text-fg-2 hover:bg-hover/70 hover:text-fg')}>
-          <AgentLogo kind="devin" size={16} /><span className="min-w-0 flex-1 truncate">Devin conversations</span>
+          <NativeIcon size={16} /><span className="min-w-0 flex-1 truncate">Native conversations</span>{mutedNative?.includes(g.key) && <VolumeX size={14} aria-label="Native conversations muted" />}
         </Link>
         const sessions = g.sessions.map((s) => (
           <Group
