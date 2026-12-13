@@ -26,6 +26,12 @@ class NativeTest(unittest.TestCase):
   with patch.object(native,'locked',return_value=False):self.assertEqual(native.CodexObserver(self.root).read()[0]['state'],'unknown')
   db.execute("UPDATE thread_turns SET status='completed',final_agent_item_id='answer'");db.execute('INSERT INTO thread_items VALUES(?,?,?,?)',('park','turn1','answer',json.dumps({'text':'Visit Balboa Park.'})));db.commit()
   row=native.CodexObserver(self.root).read()[0];self.assertEqual((row['completion'],row['body']),('turn1','Visit Balboa Park.'));db.close()
+ def test_codex_source_is_reported_without_filtering_the_collectors_raw_rows(self):
+  db=self.codex();db.close()
+  for source in ['vscode','cli','exec']:
+   state=sqlite3.connect(self.root/'state_5.sqlite');state.execute('UPDATE threads SET source=?',(source,));state.commit();state.close()
+   with patch.object(native,'locked',return_value=True):
+    rows=native.CodexObserver(self.root).read();self.assertEqual(len(rows),1);self.assertEqual(rows[0]['source'],source);self.assertEqual(rows[0]['state'],'working')
  def test_agy_background_is_active_and_completed_reply_has_stable_identity(self):
   db=sqlite3.connect(self.root/'conversation_summaries.db');db.executescript('CREATE TABLE conversation_summaries(conversation_id TEXT,title TEXT,preview TEXT,status TEXT,not_fully_idle INTEGER,killed INTEGER,last_modified_time TEXT,parent_conversation_id TEXT);');db.execute('INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?,?,?)',('park','San Diego','Preview','CASCADE_RUN_STATUS_IDLE',1,0,'2026-12-13T01:00:00Z',''));db.commit()
   p=self.root/'brain/park/.system_generated/logs/transcript_full.jsonl';p.parent.mkdir(parents=True);p.write_text(json.dumps(dict(type='PLANNER_RESPONSE',status='DONE',step_index=5,created_at='2026-12-13T01:00:00Z',content='Balboa Park is ready.'))+'\n')

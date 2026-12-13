@@ -1132,6 +1132,10 @@ pub struct NativeActivity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub agent: Option<AgentKind>,
+    /// Agent-reported session origin; used by the Hub to exclude non-interactive automation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<String>,
     pub id: String,
     pub title: String,
     pub state: AgentState,

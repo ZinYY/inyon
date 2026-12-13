@@ -181,7 +181,7 @@ fn deliver(msg: &ServerMsg) {
     }
 }
 pub fn announce(msg: &ServerMsg) {
-    if crate::devin_status::tmux_notice(msg, &registry().overview()) { return; }
+    if crate::devin_status::suppressed_notice(msg, &registry().overview()) { return; }
     if organize::notification_muted(msg) { return; }
     deliver(msg);
     for sink in SINKS.with(|s| s.borrow().clone()) {

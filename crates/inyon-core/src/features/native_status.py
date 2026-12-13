@@ -135,7 +135,7 @@ class CodexObserver:
                         elif kind == 'task_complete':
                             state, completion, body = 'idle', (None if event.get('error') else event.get('turn_id') or record.get('timestamp')), event.get('last_agent_message')
                         elif kind == 'turn_aborted': state, completion = 'idle', None
-                output.append(dict(id=sid,agent='codex',title=r['title'][:160],state=state,updated=(stamp(turn[3]) if turn and completion and turn[3] else r['updated_at']),pane=None,completion=completion,body=' '.join(str(body or '').split())[:240]))
+                output.append(dict(id=sid,agent='codex',source=r['source'],title=r['title'][:160],state=state,updated=(stamp(turn[3]) if turn and completion and turn[3] else r['updated_at']),pane=None,completion=completion,body=' '.join(str(body or '').split())[:240]))
         finally:
             if history: history.close()
         return output

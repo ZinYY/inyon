@@ -868,6 +868,7 @@ export interface Organize {
 
 export interface NativeActivity {
   agent?: AgentKind
+  source?: string
   id: string
   title: string
   state: AgentState

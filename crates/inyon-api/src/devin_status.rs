@@ -1,15 +1,32 @@
 //! One passive observer per connected Mac, owned by the Hub's existing SSH transport.
-use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, rc::Rc};
 use inyon_core::{clock::now_ms, hosts::{host::{shq, StreamHandle}, registry::registry}, platform::{rt::{sleep, spawn}, store::kv}};
 use inyon_protocol::{AgentState, NativeActivity, HostStatus, ServerMsg};
 use serde::{Serialize, Deserialize};
 use serde_json::Value;
 
 #[derive(Default, Serialize, Deserialize)]
-struct Checkpoint { initialized: bool, at: u64, seen: HashMap<String, String>, #[serde(default)] history: Vec<NativeActivity>, #[serde(default)] history_initialized: bool, #[serde(default)] native_only_history: bool }
+struct Checkpoint { #[serde(default)] excluded: HashSet<String>, initialized: bool, at: u64, seen: HashMap<String, String>, #[serde(default)] history: Vec<NativeActivity>, #[serde(default)] history_initialized: bool, #[serde(default)] native_only_history: bool }
+/// Non-interactive exec is not an independent native App/plugin conversation. This also
+/// works after a process exits or the SSH observer restarts, without polling process trees.
+fn automated(row: &NativeActivity) -> bool {
+    row.agent==Some(inyon_protocol::AgentKind::Codex) && row.source.as_deref().is_some_and(|source| {
+        matches!(source,"exec"|"subagent") || serde_json::from_str::<Value>(source).ok().is_some_and(|v| v.get("subagent").is_some())
+    })
+}
+fn visible(row: &NativeActivity, excluded: &HashSet<String>) -> bool {
+    row.pane.is_none() && !automated(row) && !excluded.contains(&row.id)
+}
 impl Checkpoint {
     fn apply(&mut self, rows: &[NativeActivity], now: u64) -> Vec<NativeActivity> {
         let mut done = vec![];
+        for row in rows {
+            if automated(row) { self.excluded.insert(row.id.clone()); }
+            else if row.agent==Some(inyon_protocol::AgentKind::Codex) && row.source.is_some() { self.excluded.remove(&row.id); }
+        }
+        if self.excluded.len()>4096 { self.excluded.retain(|id| rows.iter().any(|r| r.id==*id)); }
+        // Remove prior false native history as soon as the collector supplies its source.
+        self.history.retain(|r| visible(r,&self.excluded));
         // History is a journal of observed native completions, not a scan of saved CLI transcripts.
         if !self.native_only_history { self.history.clear(); self.native_only_history=true; }
         self.history_initialized=true;
@@ -20,7 +37,7 @@ impl Checkpoint {
                 if let Some(token) = &row.completion {
                     let changed = previous.is_some_and(|old| old != "?" && old != token);
                     let new_turn = previous.is_none() && row.updated >= self.at / 1000;
-                    if self.initialized && row.pane.is_none() && (changed || new_turn) { done.push(row.clone()); }
+                    if self.initialized && visible(row,&self.excluded) && (changed || new_turn) { done.push(row.clone()); }
                     self.seen.insert(row.id.clone(), token.clone());
                 }
             } else if row.state == AgentState::Working {
@@ -46,7 +63,7 @@ thread_local! {
     static STARTED: Cell<bool> = const { Cell::new(false) };
 }
 fn key(host: &str) -> String { format!("devin-status/{}", inyon_core::platform::store::key_part(host)) }
-fn snapshot(host: &str, w: &Watch) -> ServerMsg { ServerMsg::NativeStatus { host: host.into(), online: w.online, sessions: if w.online { w.rows.iter().filter(|r| r.pane.is_none()).cloned().collect() } else { vec![] }, history: Some({ let mut history=w.checkpoint.history.clone(); bind_panes(host,&mut history); history.into_iter().filter(|r| r.pane.is_none()).collect() }), muted: Some(inyon_core::features::organize::native_muted(host)) } }
+fn snapshot(host: &str, w: &Watch) -> ServerMsg { ServerMsg::NativeStatus { host: host.into(), online: w.online, sessions: if w.online { w.rows.iter().filter(|r| visible(r,&w.checkpoint.excluded)).cloned().collect() } else { vec![] }, history: Some({ let mut history=w.checkpoint.history.clone(); bind_panes(host,&mut history); history.into_iter().filter(|r| visible(r,&w.checkpoint.excluded)).collect() }), muted: Some(inyon_core::features::organize::native_muted(host)) } }
 // A conversation belongs to tmux whenever the same machine/agent/id is present there.
 // Keep raw collector rows separate: cached pane bindings must not survive a handoff.
 fn bind_from_hosts(host: &str, rows: &mut [NativeActivity], hosts: &[inyon_protocol::HostState]) {
@@ -60,10 +77,12 @@ fn bind_from_hosts(host: &str, rows: &mut [NativeActivity], hosts: &[inyon_proto
     }
 }
 fn bind_panes(host: &str, rows: &mut [NativeActivity]) { bind_from_hosts(host, rows, &registry().overview()); }
-pub(crate) fn tmux_notice(msg: &ServerMsg, hosts: &[inyon_protocol::HostState]) -> bool {
+pub(crate) fn suppressed_notice(msg: &ServerMsg, hosts: &[inyon_protocol::HostState]) -> bool {
     let ServerMsg::NativeNotify { host, session, .. } = msg else { return false };
-    hosts.iter().filter(|h| h.config.id==*host).flat_map(|h| &h.sessions).flat_map(|s| &s.windows).flat_map(|w| &w.panes)
-        .any(|p| !p.dead && p.agent.as_ref().is_some_and(|a| a.session_id.as_deref()==Some(session.as_str())))
+    let tmux=hosts.iter().filter(|h| h.config.id==*host).flat_map(|h| &h.sessions).flat_map(|s| &s.windows).flat_map(|w| &w.panes)
+        .any(|p| !p.dead && p.agent.as_ref().is_some_and(|a| a.session_id.as_deref()==Some(session.as_str())));
+    tmux || WATCHES.with(|all| all.borrow().get(host).map(|w| w.borrow().checkpoint.excluded.contains(session)))
+        .unwrap_or_else(|| kv::get::<Checkpoint>(&key(host)).is_some_and(|c| c.excluded.contains(session)))
 }
 // Registry identity can arrive after a collector update, and can change while the
 // transcript is quiet. Reproject on overview changes, without another SSH request.
@@ -169,7 +188,7 @@ fn completion_notice(host: &str, machine: &str, row: NativeActivity) -> ServerMs
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn row(id:&str,state:AgentState,token:Option<&str>) -> NativeActivity { NativeActivity { agent:None,id:id.into(),title:"San Diego".into(),state,last_working_at:None,updated:3,pane:None,completion:token.map(str::to_owned),body:None } }
+    fn row(id:&str,state:AgentState,token:Option<&str>) -> NativeActivity { NativeActivity { agent:None,source:None,id:id.into(),title:"San Diego".into(),state,last_working_at:None,updated:3,pane:None,completion:token.map(str::to_owned),body:None } }
     #[test]
     fn completion_title_is_stable_and_conversation_details_and_route_are_preserved() {
         let mut finished = row("park", AgentState::Idle, Some("a"));
@@ -233,6 +252,7 @@ mod tests {
     }
     #[test]
     fn tmux_ownership_is_exact_and_releases_after_pane_removal() {
+        crate::test_util::core();
         let mut host=tmux_host();
         let mut raw=row("park",AgentState::Working,None); raw.agent=Some(inyon_protocol::AgentKind::Antigravity);
         let mut rows=vec![raw.clone()]; bind_from_hosts("mac",&mut rows,&[host.clone()]);
@@ -241,10 +261,10 @@ mod tests {
         let mut other=vec![other_agent]; bind_from_hosts("mac",&mut other,&[host.clone()]); assert!(other[0].pane.is_none());
         let mut other=vec![raw.clone()]; bind_from_hosts("another-mac",&mut other,&[host.clone()]); assert!(other[0].pane.is_none());
         let notice=completion_notice("mac","Test Mac",raw.clone());
-        assert!(tmux_notice(&notice,&[host.clone()]));
+        assert!(suppressed_notice(&notice,&[host.clone()]));
         host.sessions.clear();
         bind_from_hosts("mac",&mut rows,&[host.clone()]); assert!(rows[0].pane.is_none());
-        assert!(!tmux_notice(&notice,&[host]));
+        assert!(!suppressed_notice(&notice,&[host]));
         // Projection never mutates the collector's identity or requires a new transcript update.
         assert!(raw.pane.is_none());
     }
@@ -268,6 +288,49 @@ mod tests {
         let mut c:Checkpoint=serde_json::from_value(old).unwrap();
         assert!(c.apply(&[row("park",AgentState::Idle,Some("a"))],2000).is_empty());
         assert!(c.history.is_empty()); assert!(c.native_only_history);
+    }
+
+    fn codex_row(id:&str,state:AgentState,token:Option<&str>,source:&str) -> NativeActivity {
+        let mut r=row(id,state,token);r.agent=Some(inyon_protocol::AgentKind::Codex);r.source=Some(source.into());r
+    }
+    #[test]
+    fn headless_codex_is_excluded_from_activity_finishes_history_and_replay_after_restart() {
+        crate::test_util::core();
+        let mut c=Checkpoint::default();c.apply(&[],1000);
+        let busy=codex_row("park",AgentState::Working,None,"exec");
+        assert!(c.apply(&[busy.clone()],2000).is_empty());
+        assert!(!visible(&busy,&c.excluded));
+        let done=codex_row("park",AgentState::Idle,Some("a"),"exec");
+        // A previous build may have saved this same completion without origin metadata.
+        let mut old=done.clone();old.source=None;c.history.push(old);
+        assert!(c.apply(&[done.clone()],3000).is_empty());assert!(c.history.is_empty());
+        let mut restored:Checkpoint=serde_json::from_value(serde_json::to_value(c).unwrap()).unwrap();
+        assert!(restored.apply(&[done],4000).is_empty());assert!(restored.excluded.contains("park"));
+        let host="test-headless-replay";kv::set(&key(host),&restored).unwrap();
+        assert!(suppressed_notice(&completion_notice(host,"Test Mac",busy),&[]));
+        assert!(!suppressed_notice(&completion_notice("another-mac","Test Mac",row("park",AgentState::Idle,Some("a"))),&[]));
+        kv::del(&key(host));
+    }
+    #[test]
+    fn interactive_app_and_plugin_conversations_remain_visible_and_notify() {
+        for source in ["vscode","cli","appServer","unknown"] {
+            let mut c=Checkpoint::default();c.apply(&[],1000);
+            let busy=codex_row("park",AgentState::Working,None,source);
+            c.apply(&[busy.clone()],2000);assert!(visible(&busy,&c.excluded));
+            assert_eq!(c.apply(&[codex_row("park",AgentState::Idle,Some("a"),source)],3000).len(),1);
+            assert_eq!(c.history.len(),1);
+        }
+        let mut c=Checkpoint::default();c.apply(&[],1000);
+        for source in ["subagent",r#"{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}"#] {
+            let busy=codex_row("park",AgentState::Working,None,source);c.apply(&[busy.clone()],2000);assert!(!visible(&busy,&c.excluded));
+        }
+        // A new explicit interactive origin restores visibility without replaying the old finish.
+        c.apply(&[codex_row("park",AgentState::Idle,Some("old"),"exec")],3000);
+        assert!(c.apply(&[codex_row("park",AgentState::Idle,Some("old"),"vscode")],4000).is_empty());
+        assert!(!c.excluded.contains("park"));
+        let busy=codex_row("park",AgentState::Working,None,"vscode");c.apply(&[busy.clone()],5000);
+        assert!(visible(&busy,&c.excluded));
+        assert_eq!(c.apply(&[codex_row("park",AgentState::Idle,Some("new"),"vscode")],6000).len(),1);
     }
 
 }
