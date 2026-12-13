@@ -72,7 +72,7 @@ fn monitor_snapshot(msg: &ServerMsg) -> Option<ServerMsg> {
         }
         ServerMsg::NativeStatus { host, online, sessions, history: _, muted: _ } => Some(ServerMsg::NativeStatus {
             host: host.clone(), online: *online && !organize::native_muted(host), history: None, muted: Some(organize::native_muted(host)),
-            sessions: sessions.iter().filter(|s| s.pane.is_none() && !organize::native_muted(host) && !muted(host, s.pane.as_deref().unwrap_or(""), Some(&s.id))).cloned().collect(),
+            sessions: sessions.iter().filter(|s| matches!(s.state, inyon_protocol::AgentState::Working | inyon_protocol::AgentState::Waiting) && s.pane.is_none() && !organize::native_muted(host) && !muted(host, s.pane.as_deref().unwrap_or(""), Some(&s.id))).map(|s| { let mut row=s.clone(); row.body=None; row.completion=None; row }).collect(),
         }),
         _ => None,
     }
