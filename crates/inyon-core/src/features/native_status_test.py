@@ -32,6 +32,8 @@ class NativeTest(unittest.TestCase):
   with patch.object(native,'locked',return_value=True):
    reader=native.AgyObserver(self.root);row=reader.read()[0];self.assertEqual(row['state'],'working');self.assertIsNone(row['completion'])
    db.execute('UPDATE conversation_summaries SET not_fully_idle=0');db.commit();row=reader.read()[0];self.assertEqual(row['state'],'idle');self.assertEqual(row['body'],'Balboa Park is ready.');self.assertTrue(row['completion'].startswith('5:'))
+   with p.open('a') as f:f.write(json.dumps(dict(type='SYSTEM_MESSAGE',content='[Message] timestamp=2026-12-13T01:00:01Z sender=park/task-2 priority=HIGH content=San Diego reminder'))+'\n')
+   waking=reader.read()[0];self.assertEqual(waking['state'],'working');self.assertIsNone(waking['completion'])
    db.execute('UPDATE conversation_summaries SET killed=1');db.commit();self.assertIsNone(reader.read()[0]['completion'])
   db.close()
  def test_partial_append_and_rotation_do_not_mix_old_turns(self):

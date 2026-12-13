@@ -171,7 +171,11 @@ class AgyObserver:
                 except OSError: records = []
                 for record in reversed(records):
                     kind = record.get('type')
-                    if kind in ('USER_INPUT','CANCELED','ERROR'): break
+                    if kind == 'USER_INPUT' or (kind == 'SYSTEM_MESSAGE' and '[Message] timestamp=' in record.get('content','')):
+                        # A newly queued user/background message must not reuse the previous reply's completion.
+                        state = 'working' if alive else 'unknown'
+                        break
+                    if kind in ('CANCELED','ERROR'): break
                     if kind == 'PLANNER_RESPONSE':
                         if record.get('status') == 'DONE' and not record.get('tool_calls') and record.get('content','').strip():
                             completion = f"{record.get('step_index')}:{record.get('created_at')}"

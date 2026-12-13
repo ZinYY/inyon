@@ -13,7 +13,7 @@ export function mathDelimiters(text: string): string {
       const close = /\n[ \t>]*$/.test(dollars) ? '' : `\n${prefix}`
       return open || close ? `$$${open}${dollars}${close}$$\n${prefix}` : all
     })
-  let result = '', pending = '', fence = '', length = 0, listIndent = 0
+  let result = '', pending = '', fence = '', length = 0, listIndent = 0, pendingDollars = 0
   for (const line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const indent = line.match(/^[ \t]*/)?.[0].length ?? 0
     const list = line.match(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/)
@@ -22,14 +22,17 @@ export function mathDelimiters(text: string): string {
     // List continuation indentation is structural, not an indented code block.
     const logical = listIndent && indent >= listIndent ? line.slice(listIndent) : line
     const mark = logical.match(/^\s{0,3}(`{3,}|~{3,})/)
-    const openMath = ((pending.match(/(?<![\\$])\$\$(?!\$)/g)?.length ?? 0) % 2) === 1
+    const openMath = pendingDollars % 2 === 1
     if (fence) {
       result += line
       if (mark?.[1]?.[0] === fence && mark[1].length >= length && logical.slice(mark[0].length).trim() === '') fence = ''
     } else if (mark || (!openMath && /^(?: {4}|\t)/.test(logical))) {
-      result += prose(pending) + line; pending = ''
+      result += prose(pending) + line; pending = ''; pendingDollars = 0
       if (mark) { fence = mark[1]![0]!; length = mark[1]!.length }
-    } else pending += line
+    } else {
+      pending += line
+      pendingDollars += line.match(/(?<![\\$])\$\$(?!\$)/g)?.length ?? 0
+    }
   }
   return result + prose(pending)
 }

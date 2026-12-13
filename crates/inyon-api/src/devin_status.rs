@@ -36,6 +36,7 @@ impl Checkpoint {
             self.history.retain(|r| r.id!=item.id || r.agent!=item.agent || r.completion!=item.completion);
             self.history.insert(0, item);
         }
+        self.history.sort_by_key(|r| std::cmp::Reverse(r.updated));
         self.history.truncate(30);
         self.initialized = true; self.at = now; done
     }
