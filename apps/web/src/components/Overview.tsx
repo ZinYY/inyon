@@ -167,7 +167,7 @@ export const SessionCard = memo(function SessionCard({ r, showHost = true }: { r
         </div>
       </div>
       <div className="pointer-events-none truncate text-[13.5px] text-fg-2">
-        {a.state === 'working' ? a.activity ?? 'Working…' : a.state === 'waiting' ? a.waitingFor : a.background ? backgroundText(a.background) : a.failure ? failureText(a.failure) : `Active ${timeAgo(r.window.activity * 1000)}`}
+        {a.state === 'working' ? a.activity ?? 'Working…' : a.state === 'waiting' ? a.waitingFor : a.background ? backgroundText(a.background) : a.failure ? failureText(a.failure) : a.lastWorkingAt ? `Last worked ${timeAgo(a.lastWorkingAt)}` : 'Idle'}
       </div>
       <div className="pointer-events-none mt-auto flex h-[calc(2rem+0.875rem+1px)] items-center gap-2 border-t border-line pt-3.5 font-mono text-[12px] text-fg-3">
         {a.state === 'waiting' && r.host.status === 'online' ? (

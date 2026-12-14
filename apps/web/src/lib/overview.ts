@@ -76,7 +76,7 @@ export function nextWorkExpiry(timestamps: (number | undefined)[], now: number) 
   return future.length ? Math.min(...future) : undefined
 }
 
-/** Prefer agent work over terminal redraws; tmux's timestamp is in seconds. */
-export const recentPaneActivity = (r: PaneRef) => r.pane.agent?.lastWorkingAt ?? r.window.activity * 1000
+/** Terminal redraws (including idle AGY refreshes) are not agent work. */
+export const recentPaneActivity = (r: PaneRef) => r.pane.agent?.lastWorkingAt ?? 0
 export const recentNativeActivity = (rows: NativeActivity[]) =>
   rows.filter((r) => !r.pane).reduce((at, r) => Math.max(at, r.lastWorkingAt ?? r.updated * 1000), 0)

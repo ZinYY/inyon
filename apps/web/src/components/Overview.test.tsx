@@ -148,3 +148,17 @@ test('Mute/Unmute is shared by overview menus and the sidebar, with a persistent
   expect(screen.queryByLabelText('Muted')).toBeNull()
   emit({ t: 'overview', hosts: [] })
 })
+
+
+test('idle agent redraws do not claim fresh work on the overview card', async () => {
+  const h = host('box', { panes: [agentPane('%1', 'antigravity', { agent: { kind: 'antigravity', pid: 1, state: 'idle' } })] })
+  const r = allPanes([h])[0]!
+  r.window.activity = Date.now() / 1000
+  const view = await render(<MemoryRouter><SessionCard r={r} /></MemoryRouter>)
+  expect(screen.queryByText(/Active just now|Last worked/)).toBeNull()
+  expect(screen.getAllByText('Idle').length).toBeGreaterThan(0)
+  const updated = { ...r, pane: { ...r.pane, agent: { ...r.pane.agent!, lastWorkingAt: Date.now() - 7200_000 } } }
+  view.rerender(<MemoryRouter><SessionCard r={updated} /></MemoryRouter>)
+  expect(screen.getByText('Last worked 2h ago')).toBeTruthy()
+  expect(screen.queryByText(/just now/)).toBeNull()
+})

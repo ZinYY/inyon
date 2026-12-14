@@ -87,10 +87,10 @@ test('recent work has an exact ten-minute boundary and does not make old offline
 })
 
 
-test('Recent uses work timestamps and consistent millisecond fallbacks', () => {
+test('Recent ignores terminal redraws and uses real work timestamps', () => {
   const r = ref(agentPane('%1', 'codex'))
   r.window.activity = 42
-  expect(recentPaneActivity(r)).toBe(42000)
+  expect(recentPaneActivity(r)).toBe(0)
   r.pane.agent!.lastWorkingAt = 7000
   expect(recentPaneActivity(r)).toBe(7000)
   const row = { id: 'park', title: '', state: 'idle' as const, updated: 10, pane: null, completion: null, body: null }
