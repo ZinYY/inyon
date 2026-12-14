@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { AgentState, HostState } from '@inyon/protocol'
-import { workingInOverview, nativeInOverview, nextWorkExpiry, agentPanes, allPanes, paneHref, paneTitle, terminalName, type PaneRef } from './overview.ts'
+import { recentPaneActivity, recentNativeActivity, workingInOverview, nativeInOverview, nextWorkExpiry, agentPanes, allPanes, paneHref, paneTitle, terminalName, type PaneRef } from './overview.ts'
 import { agentPane, host, pane } from '../test/fixtures.ts'
 
 /** One pane in its own window, for paneTitle and terminalName. */
@@ -84,4 +84,16 @@ test('recent work has an exact ten-minute boundary and does not make old offline
   const row = { id: 'park', title: '', state: 'working' as const, updated: 1, pane: '%1', completion: null, body: null }
   expect(nativeInOverview('working', [row], true, 1_000)).toBe(false)
   expect(nativeInOverview('working', [{ ...row, pane: null }], true, 1_000)).toBe(true)
+})
+
+
+test('Recent uses work timestamps and consistent millisecond fallbacks', () => {
+  const r = ref(agentPane('%1', 'codex'))
+  r.window.activity = 42
+  expect(recentPaneActivity(r)).toBe(42000)
+  r.pane.agent!.lastWorkingAt = 7000
+  expect(recentPaneActivity(r)).toBe(7000)
+  const row = { id: 'park', title: '', state: 'idle' as const, updated: 10, pane: null, completion: null, body: null }
+  expect(recentNativeActivity([row])).toBe(10000)
+  expect(recentNativeActivity([{ ...row, lastWorkingAt: 9000 }, { ...row, updated: 100, pane: '%1' }])).toBe(9000)
 })

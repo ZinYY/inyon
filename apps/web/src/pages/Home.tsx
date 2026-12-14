@@ -4,7 +4,7 @@ import clsx from 'clsx'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { MoreHorizontal, VolumeX, ChevronRight, Pin, Plug, Plus, Search, WifiOff } from 'lucide-react'
 import { useStore } from '../lib/store.ts'
-import { agentPanes, allPanes, workingInOverview, nativeInOverview, nextWorkExpiry, loadOverviewFilter, saveOverviewFilter, type OverviewFilter, type PaneRef } from '../lib/overview.ts'
+import { recentPaneActivity, recentNativeActivity, agentPanes, allPanes, workingInOverview, nativeInOverview, nextWorkExpiry, loadOverviewFilter, saveOverviewFilter, type OverviewFilter, type PaneRef } from '../lib/overview.ts'
 import { nextWake, notificationsMuted, sortPanes } from '../lib/organize.ts'
 import { ActivityFeed, DevinLibraryCard, LimitsCard, MachinesTable, SessionCard } from '../components/Overview.tsx'
 import { Logo, useOpenSidebar } from '../components/AppShell.tsx'
@@ -96,7 +96,7 @@ export function Home() {
     return () => clearTimeout(t)
   }, [organize, hosts, native, now])
   const sorted = useMemo(
-    () => sortPanes(allPanes(hosts).filter((r) => !!r.pane.agent && !r.pane.companion && (filter === 'all' || (filter === 'working' ? workingInOverview(r.pane.agent, now, r.host.status === 'online' && !r.pane.dead) : !busy(r.pane.agent)))), organize, { now, query: q }),
+    () => sortPanes(allPanes(hosts).filter((r) => !!r.pane.agent && !r.pane.companion && (filter !== 'working' || workingInOverview(r.pane.agent, now, r.host.status === 'online' && !r.pane.dead))), organize, { now, query: q }),
     [hosts, q, filter, organize, now],
   )
   const visibleNative = useMemo(() => new Set(hosts.filter((host) => hasNative(host) && nativeInOverview(filter, native[host.config.id]?.sessions ?? [], connected && host.status === 'online' && !!native[host.config.id]?.online, now)).map((host) => host.config.id)), [hosts, native, connected, filter, now])
@@ -111,6 +111,15 @@ export function Home() {
     }
     return groups.sort((a, b) => hosts.indexOf(a.host) - hosts.indexOf(b.host))
   }, [hosts, sorted, visibleNative, q])
+  // Recent is a single cross-machine timeline, independent of pinned/group order.
+  const recentCards = useMemo(() => [
+    ...[...sorted.pinned, ...sorted.sessions, ...sorted.folded].map((r) => ({
+      key: paneKey(r), at: recentPaneActivity(r), node: <SessionCard r={r} showHost />,
+    })),
+    ...groups.filter((g) => visibleNative.has(g.key)).map((g) => ({
+      key: `${g.key}:devin-library`, at: recentNativeActivity(native[g.key]?.sessions ?? []), node: <DevinLibraryCard host={g.host} />,
+    })),
+  ].sort((a, b) => b.at - a.at || a.key.localeCompare(b.key)), [sorted, groups, visibleNative, native])
   const shownAny = groups.length + sorted.pinned.length + sorted.folded.length > 0
   const parkedOpen = !!q || homeFolded.has(PARKED_OPEN)
   // Show finds a session that needs you even in the folded parked and snoozed: it opens them
@@ -286,7 +295,7 @@ export function Home() {
                         options={[
                           { v: 'all', label: 'All' },
                           { v: 'working', label: 'Working' },
-                          { v: 'idle', label: 'Idle' },
+                          { v: 'recent', label: 'Recent' },
                         ]}
                       />
                     )
@@ -295,7 +304,8 @@ export function Home() {
                   Agent sessions
                 </SectionLabel>
                 {panes.length > SEARCH_FROM && <FilterInput value={q} onChange={setQ} placeholder={`Search ${panes.length} sessions`} className="mb-3" />}
-                {sorted.pinned.length > 0 && (
+                {filter === 'recent' && recentCards.length > 0 && <AnimatedList enter="" className={GRID} items={recentCards} />}
+                {filter !== 'recent' && sorted.pinned.length > 0 && (
                   <div className={clsx(groups.length && 'mb-5')}>
                     <div className="mb-2 flex h-6 items-center gap-2 text-[13px] font-medium text-fg-2">
                       <Pin className="size-3.5 text-fg-3" /> Pinned
@@ -309,7 +319,7 @@ export function Home() {
                       {panes.length ? (q ? `No session matches “${q}”.` : 'Try another filter.') : `Start Claude Code, Codex or another agent in tmux on any ${isPhone() ? 'computer' : 'machine'}, or ${isPhone() ? 'tap + ' : 'press N '}to start one from here.`}
                     </Empty>
                   </div>
-                ) : !groups.length ? null : (
+                ) : filter === 'recent' || !groups.length ? null : (
                   hosts.length > 1 ? (
                     <div className="flex flex-col gap-2">
                       {groups.map((g) => {
@@ -356,7 +366,7 @@ export function Home() {
                     ])} />
                   )
                 )}
-                {sorted.folded.length > 0 && (
+                {filter !== 'recent' && sorted.folded.length > 0 && (
                   <div className="mt-3">
                     <button type="button" onClick={() => toggle(PARKED_OPEN)} aria-expanded={parkedOpen} className="-mx-2 flex h-10 w-[calc(100%+1rem)] items-center gap-2 rounded-full px-2 text-left hover:bg-hover/60">
                       <ChevronRight className={clsx('size-4 shrink-0 text-fg-3 transition-transform', parkedOpen && 'rotate-90')} />

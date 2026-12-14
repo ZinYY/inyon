@@ -98,7 +98,7 @@ test('existing Android and browser native notice links open the machine library 
 })
 
 describe('agent sessions', () => {
-  test('Working and Idle survive browser Back, the Overview link and a fresh mount', async () => {
+  test('Working and Recent survive browser Back, the Overview link and a fresh mount', async () => {
     function Session() {
       const navigate = useNavigate()
       return <><button onClick={() => navigate(-1)}>Back</button><Link to="/">Overview</Link></>
@@ -116,14 +116,14 @@ describe('agent sessions', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(screen.getByRole('radio', { name: 'Working' }).getAttribute('aria-checked')).toBe('true')
     expect(!!screen.queryByRole('link', { name: 'Idle task' })).toBe(false)
-    await userEvent.click(screen.getByRole('radio', { name: 'Idle' }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Recent' }))
     await userEvent.click(screen.getByRole('link', { name: 'Idle task' }))
     await userEvent.click(screen.getByRole('link', { name: 'Overview' }))
-    expect(screen.getByRole('radio', { name: 'Idle' }).getAttribute('aria-checked')).toBe('true')
-    expect(!!screen.queryByRole('link', { name: 'Busy task' })).toBe(false)
+    expect(screen.getByRole('radio', { name: 'Recent' }).getAttribute('aria-checked')).toBe('true')
+    expect(!!screen.queryByRole('link', { name: 'Busy task' })).toBe(true)
     unmount()
     const fresh = await home()
-    expect(screen.getByRole('radio', { name: 'Idle' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('radio', { name: 'Recent' }).getAttribute('aria-checked')).toBe('true')
     // When sessions disappear, the active filter must remain visible and removable.
     act(() => useStore.setState({ hosts: [host('box', { panes: [busy] })] }))
     await userEvent.click(screen.getByRole('radio', { name: 'All' }))
@@ -298,4 +298,22 @@ test('Overview names the working tmux and native conversations and updates names
   expect(screen.getByText('1 session is working: inyon (Test Mac).')).toBeTruthy()
   await act(() => emit({ t: 'overview', hosts: [machine], organize: { ...organize, mutedHosts: ['mac'] } }))
   expect(screen.getByText('All quiet. No unmuted sessions are active.')).toBeTruthy()
+})
+
+
+test('Recent orders across machines by last work, updates live, and opens the selected chat', async () => {
+  localStorage.setItem('inyon.overview.filter', 'idle') // migrate saved old filter
+  const task = (id: string, title: string, at: number) => agentPane(id, 'codex', { title, agent: { kind: 'codex', pid: 1, state: 'idle', lastWorkingAt: at } })
+  const a = host('a', { panes: [task('%1', 'San Diego beach', 1000), task('%2', 'San Diego park', 4000)] })
+  const b = host('b', { panes: [task('%3', 'San Diego walk', 2000)] })
+  useStore.setState({ hosts: [a, b] })
+  await home()
+  expect(screen.getByRole('radio', { name: 'Recent' }).getAttribute('aria-checked')).toBe('true')
+  expect(screen.queryByRole('radio', { name: 'Idle' })).toBeNull()
+  const titles = () => screen.getAllByRole('link').map((l) => l.getAttribute('aria-label')).filter(Boolean)
+  expect(titles()).toEqual(['San Diego park', 'San Diego walk', 'San Diego beach'])
+  act(() => useStore.setState({ hosts: [a, host('b', { panes: [task('%3', 'San Diego walk', 5000)] })] }))
+  expect(titles()).toEqual(['San Diego walk', 'San Diego park', 'San Diego beach'])
+  await userEvent.click(screen.getByRole('link', { name: 'San Diego walk' }))
+  expect(screen.getByText('chat open')).toBeTruthy()
 })

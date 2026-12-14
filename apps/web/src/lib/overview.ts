@@ -1,14 +1,15 @@
 import { isBusy, type AgentPaneInfo, type NativeActivity, agentDef, type HostState, type PaneInfo, type SessionInfo, type WindowInfo } from '@inyon/protocol'
 import { paneSlug } from './api.ts'
 
-export type OverviewFilter = 'all' | 'working' | 'idle'
+export type OverviewFilter = 'all' | 'working' | 'recent'
 const FILTER_KEY = 'inyon.overview.filter'
 
 /** Keep the selected view across navigation and reloads, independently per browser. */
 export function loadOverviewFilter(): OverviewFilter {
   try {
     const value = localStorage.getItem(FILTER_KEY)
-    if (value === 'working' || value === 'idle') return value
+    if (value === 'working' || value === 'recent') return value
+    if (value === 'idle') return 'recent'
   } catch {}
   return 'all'
 }
@@ -67,11 +68,15 @@ export const workingInOverview = (agent: AgentPaneInfo, now: number, online: boo
   (online && isBusy(agent)) || wasRecentlyWorking(agent.lastWorkingAt, now)
 export function nativeInOverview(filter: OverviewFilter, rows: NativeActivity[], online: boolean, now: number) {
   const native = rows.filter((r) => !r.pane)
-  if (filter === 'all') return true
-  if (filter === 'idle') return !native.some((r) => online && r.state === 'working')
+  if (filter !== 'working') return true
   return native.some((r) => (online && r.state === 'working') || wasRecentlyWorking(r.lastWorkingAt, now))
 }
 export function nextWorkExpiry(timestamps: (number | undefined)[], now: number) {
   const future = timestamps.flatMap((at) => at !== undefined && at + RECENT_WORK_MS > now ? [at + RECENT_WORK_MS] : [])
   return future.length ? Math.min(...future) : undefined
 }
+
+/** Prefer agent work over terminal redraws; tmux's timestamp is in seconds. */
+export const recentPaneActivity = (r: PaneRef) => r.pane.agent?.lastWorkingAt ?? r.window.activity * 1000
+export const recentNativeActivity = (rows: NativeActivity[]) =>
+  rows.filter((r) => !r.pane).reduce((at, r) => Math.max(at, r.lastWorkingAt ?? r.updated * 1000), 0)
