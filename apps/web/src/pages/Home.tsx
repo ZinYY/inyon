@@ -114,12 +114,12 @@ export function Home() {
   // Recent is a single cross-machine timeline, independent of pinned/group order.
   const recentCards = useMemo(() => [
     ...[...sorted.pinned, ...sorted.sessions, ...sorted.folded].map((r) => ({
-      key: paneKey(r), at: recentPaneActivity(r), node: <SessionCard r={r} showHost />,
+      key: paneKey(r), active: r.host.status === 'online' && !r.pane.dead && busy(r.pane.agent!), at: recentPaneActivity(r), node: <SessionCard r={r} showHost />,
     })),
     ...groups.filter((g) => visibleNative.has(g.key)).map((g) => ({
-      key: `${g.key}:devin-library`, at: recentNativeActivity(native[g.key]?.sessions ?? []), node: <DevinLibraryCard host={g.host} />,
+      key: `${g.key}:devin-library`, active: connected && g.host.status === 'online' && !!native[g.key]?.online && (native[g.key]?.sessions ?? []).some((r) => !r.pane && r.state === 'working'), at: recentNativeActivity(native[g.key]?.sessions ?? []), node: <DevinLibraryCard host={g.host} />,
     })),
-  ].sort((a, b) => b.at - a.at || a.key.localeCompare(b.key)), [sorted, groups, visibleNative, native])
+  ].sort((a, b) => Number(b.active) - Number(a.active) || b.at - a.at || a.key.localeCompare(b.key)), [sorted, groups, visibleNative, native, connected])
   const shownAny = groups.length + sorted.pinned.length + sorted.folded.length > 0
   const parkedOpen = !!q || homeFolded.has(PARKED_OPEN)
   // Show finds a session that needs you even in the folded parked and snoozed: it opens them

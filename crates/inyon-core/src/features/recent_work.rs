@@ -1,4 +1,4 @@
-//! Hub-owned activity timestamps for the Overview's ten-minute Working filter.
+//! Hub-owned activity timestamps for Overview Working and Recent views.
 //! These never change agent state, completion delivery, or monitor counts.
 use std::{cell::RefCell, collections::{HashMap, HashSet}};
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use crate::{clock::now_ms, platform::store::kv};
 pub const KEEP_MS: u64 = 10 * 60_000;
 const KEY: &str = "overview/recent-work";
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct Entry { at: u64, busy: bool }
+struct Entry { at: u64, busy: bool, #[serde(default)] since: u64 }
 #[derive(Default)]
 struct Tracker { entries: HashMap<String, Entry>, saved: u64, dirty: bool }
 impl Tracker {
@@ -16,9 +16,10 @@ impl Tracker {
         if busy {
             let entry=self.entries.entry(key).or_default();
             self.dirty |= !entry.busy;
+            if !entry.busy || entry.since==0 { entry.since=now; }
             entry.at=now; entry.busy=true;
             // No changing timestamp in active snapshots: don't send extra deltas for clocks.
-            return None;
+            return Some(entry.since);
         }
         let entry=self.entries.get_mut(&key)?;
         if entry.busy {
@@ -26,7 +27,7 @@ impl Tracker {
             if idle && now.saturating_sub(entry.at)<KEEP_MS { entry.at=now; }
             entry.busy=false; self.dirty=true;
         }
-        (now.saturating_sub(entry.at)<KEEP_MS).then_some(entry.at)
+        Some(entry.at)
     }
     fn finish_scope(&mut self, prefix: &str, observed: &HashSet<String>) {
         for (key, entry) in &mut self.entries {
@@ -37,7 +38,12 @@ impl Tracker {
     }
     fn save(&mut self, now: u64) {
         if !self.dirty && now.saturating_sub(self.saved)<30_000 { return; }
-        self.entries.retain(|_,entry| now.saturating_sub(entry.at)<KEEP_MS);
+        // Bound dormant identities, not the age of a currently displayed conversation.
+        if self.entries.len()>4096 {
+            let mut dormant:Vec<_>=self.entries.iter().filter(|(_,e)| !e.busy).map(|(k,e)| (k.clone(),e.at)).collect();
+            dormant.sort_by_key(|(_,at)| *at);
+            for (key,_) in dormant.into_iter().take(self.entries.len()-4096) { self.entries.remove(&key); }
+        }
         if kv::set(KEY,&self.entries).is_ok() { self.saved=now; self.dirty=false; }
     }
 }
@@ -93,15 +99,15 @@ pub fn native(host:&str,rows:&mut [NativeActivity],online:bool) {
 mod tests {
     use super::*;
     #[test]
-    fn recent_work_expires_ten_minutes_after_idle_without_extending_on_reads() {
+    fn work_timestamps_remain_stable_and_survive_the_working_filter_deadline() {
         let mut t=Tracker::default();
         assert_eq!(t.observe("park".into(),false,true,1000),None);
-        assert_eq!(t.observe("park".into(),true,false,2000),None);
-        assert_eq!(t.observe("park".into(),true,false,8000),None);
+        assert_eq!(t.observe("park".into(),true,false,2000),Some(2000));
+        assert_eq!(t.observe("park".into(),true,false,8000),Some(2000));
         assert_eq!(t.observe("park".into(),false,true,10000),Some(10000));
         assert_eq!(t.observe("park".into(),false,true,609999),Some(10000));
-        assert_eq!(t.observe("park".into(),false,true,610000),None);
-        assert_eq!(t.observe("park".into(),true,false,620000),None);
+        assert_eq!(t.observe("park".into(),false,true,610000),Some(10000));
+        assert_eq!(t.observe("park".into(),true,false,620000),Some(620000));
         assert_eq!(t.observe("park".into(),false,true,630000),Some(630000));
     }
     #[test]
@@ -113,8 +119,8 @@ mod tests {
         let mut entries:HashMap<String,Entry>=serde_json::from_value(serde_json::to_value(&t.entries).unwrap()).unwrap();
         for entry in entries.values_mut() { entry.busy=false; }
         let mut restored=Tracker { entries, ..Tracker::default() };
-        assert_eq!(restored.observe("park".into(),false,true,605000),None);
-        assert_eq!(restored.observe("park".into(),true,false,606000),None);
+        assert_eq!(restored.observe("park".into(),false,true,605000),Some(4000));
+        assert_eq!(restored.observe("park".into(),true,false,606000),Some(606000));
         assert_eq!(restored.observe("park".into(),false,true,607000),Some(607000));
     }
     #[test]
@@ -124,7 +130,7 @@ mod tests {
         t.finish_scope("[\"native\",\"mac\",",&HashSet::new());
         assert_eq!(t.observe(key.clone(),false,true,3000),Some(1000));
         t.observe(key.clone(),true,false,4000);
-        assert_eq!(t.observe(key,false,true,700000),None);
+        assert_eq!(t.observe(key,false,true,700000),Some(4000));
     }
     #[test]
     fn identities_do_not_transfer_activity_to_another_conversation_or_host() {
