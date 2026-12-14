@@ -301,7 +301,7 @@ test('Overview names the working tmux and native conversations and updates names
 })
 
 
-test('Recent orders across machines by last work, updates live, and opens the selected chat', async () => {
+test('Recent orders across machines, holds positions during live updates, and reorders on refresh', async () => {
   localStorage.setItem('inyon.overview.filter', 'idle') // migrate saved old filter
   const task = (id: string, title: string, at: number) => agentPane(id, 'codex', { title, agent: { kind: 'codex', pid: 1, state: 'idle', lastWorkingAt: at } })
   const a = host('a', { panes: [task('%1', 'San Diego beach', 1000), task('%2', 'San Diego park', 4000)] })
@@ -313,7 +313,9 @@ test('Recent orders across machines by last work, updates live, and opens the se
   const titles = () => screen.getAllByRole('link').map((l) => l.getAttribute('aria-label')).filter(Boolean)
   expect(titles()).toEqual(['San Diego park', 'San Diego walk', 'San Diego beach'])
   act(() => useStore.setState({ hosts: [a, host('b', { panes: [task('%3', 'San Diego walk', 5000)] })] }))
-  expect(titles()).toEqual(['San Diego walk', 'San Diego park', 'San Diego beach'])
+  expect(titles()).toEqual(['San Diego park', 'San Diego walk', 'San Diego beach'])
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(titles()).toEqual(['San Diego walk', 'San Diego park', 'San Diego beach']))
   await userEvent.click(screen.getByRole('link', { name: 'San Diego walk' }))
   expect(screen.getByText('chat open')).toBeTruthy()
 })

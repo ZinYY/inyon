@@ -55,12 +55,16 @@ export function Home() {
     saveOverviewFilter(value)
     setFilter(value)
   }
+  const [recentRevision, setRecentRevision] = useState(0)
+  const refreshOverview = async () => {
+    try { await refreshAll() } finally { setRecentRevision((n) => n + 1) }
+  }
   const [adding, setAdding] = useState(false)
   const [reloading, setReloading] = useState(false)
   const reload = () => {
     setReloading(true)
     // long enough to see the turn, however fast the hub answers
-    Promise.allSettled([refreshAll(), new Promise((r) => setTimeout(r, 600))]).then(() => setReloading(false))
+    Promise.allSettled([refreshOverview(), new Promise((r) => setTimeout(r, 600))]).then(() => setReloading(false))
   }
   // the companion has its own line above the sessions
   const panes = agentPanes(hosts).filter((r) => !r.pane.companion)
@@ -120,6 +124,15 @@ export function Home() {
       key: `${g.key}:devin-library`, active: connected && g.host.status === 'online' && !!native[g.key]?.online && (native[g.key]?.sessions ?? []).some((r) => !r.pane && r.state === 'working'), at: recentNativeActivity(native[g.key]?.sessions ?? []), node: <DevinLibraryCard host={g.host} />,
     })),
   ].sort((a, b) => Number(b.active) - Number(a.active) || b.at - a.at || a.key.localeCompare(b.key)), [sorted, groups, visibleNative, native, connected])
+  // Live content must not move a card away from the user's pointer. Re-sort on
+  // explicit refresh, changing the filter/search, or returning to this page.
+  const recentOrder = useRef<{ scope: string; keys: string[] }>({ scope: '', keys: [] })
+  const orderScope = `${filter}:${recentRevision}:${q}`
+  if (recentOrder.current.scope !== orderScope) recentOrder.current = { scope: orderScope, keys: [] }
+  const knownRecent = new Set(recentOrder.current.keys)
+  for (const card of recentCards) if (!knownRecent.has(card.key)) recentOrder.current.keys.push(card.key)
+  const cardByKey = new Map(recentCards.map((card) => [card.key, card]))
+  const stableRecentCards = recentOrder.current.keys.flatMap((key) => { const card = cardByKey.get(key); return card ? [card] : [] })
   const shownAny = groups.length + sorted.pinned.length + sorted.folded.length > 0
   const parkedOpen = !!q || homeFolded.has(PARKED_OPEN)
   // Show finds a session that needs you even in the folded parked and snoozed: it opens them
@@ -172,7 +185,7 @@ export function Home() {
   }
 
   return (
-    <PullRefresh onRefresh={refreshAll} scrollKey="overview" restoreReady={loaded} className="min-h-0 flex-1 overflow-y-auto">
+    <PullRefresh onRefresh={refreshOverview} scrollKey="overview" restoreReady={loaded} className="min-h-0 flex-1 overflow-y-auto">
       <header className="pt-safe sticky top-0 z-20 border-b border-line bg-bg">
         <div className="flex h-[52px] items-center gap-3 px-4 lg:px-8">
           <button type="button" aria-label="Open sidebar" onClick={openSidebar} className="flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-hover md:hidden">
@@ -304,7 +317,7 @@ export function Home() {
                   Agent sessions
                 </SectionLabel>
                 {panes.length > SEARCH_FROM && <FilterInput value={q} onChange={setQ} placeholder={`Search ${panes.length} sessions`} className="mb-3" />}
-                {filter === 'recent' && recentCards.length > 0 && <AnimatedList enter="" className={GRID} items={recentCards} />}
+                {filter === 'recent' && recentCards.length > 0 && <div className={GRID}>{stableRecentCards.map((card) => <div key={card.key}>{card.node}</div>)}</div>}
                 {filter !== 'recent' && sorted.pinned.length > 0 && (
                   <div className={clsx(groups.length && 'mb-5')}>
                     <div className="mb-2 flex h-6 items-center gap-2 text-[13px] font-medium text-fg-2">
