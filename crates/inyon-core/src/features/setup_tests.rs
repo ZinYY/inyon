@@ -327,7 +327,7 @@ fn antigravity_detects_macos_keychain_metadata_without_reading_secrets() {
         ("uname", "#!/bin/sh\nprintf '%s\\n' \"$TEST_OS\"\n"),
         (
             "security",
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/keychain-call\"\n[ \"$*\" = 'find-generic-password -s gemini -a antigravity' ] || exit 2\necho 'private keychain metadata'\necho 'private keychain diagnostic' >&2\n[ \"$TEST_KEYCHAIN\" = present ]\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/keychain-call\"\ncase \"$*\" in 'find-generic-password -s gemini -a antigravity'|'find-generic-password -s gemini -a antigravity-unified') ;; *) exit 2;; esac\necho 'private keychain metadata'\necho 'private keychain diagnostic' >&2\n[ \"$TEST_KEYCHAIN:$*\" = 'present:find-generic-password -s gemini -a antigravity' ] || [ \"$TEST_KEYCHAIN:$*\" = 'unified:find-generic-password -s gemini -a antigravity-unified' ]\n",
         ),
     ] {
         let p = bin.join(name);
@@ -348,11 +348,13 @@ fn antigravity_detects_macos_keychain_metadata_without_reading_secrets() {
         assert!(out.stderr.is_empty());
         out.status.success()
     };
+    assert!(crate::tmux::tmux::PROBE.contains(&signed_in_test(AgentKind::Antigravity)), "machine probe and setup report must use the same auth check");
     let call = home.path("keychain-call");
     assert!(!check("Linux", "present"));
     assert!(!call.exists(), "Linux must not query macOS Keychain");
     assert!(!check("Darwin", "missing"));
     assert!(check("Darwin", "present"));
+    assert!(check("Darwin", "unified"));
     std::fs::remove_file(&call).unwrap();
     let dir = home.path(".gemini/antigravity-cli");
     std::fs::create_dir_all(&dir).unwrap();

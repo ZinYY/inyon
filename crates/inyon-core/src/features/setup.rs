@@ -162,7 +162,7 @@ pub fn signed_in_test(kind: AgentKind) -> String {
         }
         // A saved Google sign-in (file or macOS Keychain metadata), or API-key mode.
         // No -w/-g: only check that the Keychain entry exists, never request its secret.
-        AgentKind::Antigravity => format!("{{ [ -s {} ] || grep -qs '\"modelProvider\"' \"$HOME/.gemini/antigravity-cli/settings.json\" || {{ [ \"$(uname -s)\" = Darwin ] && security find-generic-password -s gemini -a antigravity >/dev/null 2>&1; }}; }}", file(&def.auth_files[0])),
+        AgentKind::Antigravity => format!("{{ [ -s {} ] || grep -qs '\"modelProvider\"' \"$HOME/.gemini/antigravity-cli/settings.json\" || {{ [ \"$(uname -s)\" = Darwin ] && (security find-generic-password -s gemini -a antigravity-unified >/dev/null 2>&1 || security find-generic-password -s gemini -a antigravity >/dev/null 2>&1); }}; }}", file(&def.auth_files[0])),
         AgentKind::Gemini => {
             format!("{{ {} || grep -qs GEMINI_API_KEY \"$HOME/.gemini/.env\"; }}", def.auth_files.iter().map(|f| format!("[ -s {} ]", file(f))).collect::<Vec<_>>().join(" || "))
         }
