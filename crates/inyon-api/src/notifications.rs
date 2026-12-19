@@ -93,6 +93,24 @@ mod tests {
         assert_eq!(load().cursor(), tip); // persisted, not tied to a socket or process-local counter
     }
     #[test]
+    fn pre_upgrade_connection_notices_are_not_replayed() {
+        setup(); let (_, baseline, _) = resume(None);
+        let mut journal = load();
+        for kind in [NotifyKind::Offline, NotifyKind::Online] {
+            journal.seq += 1;
+            journal.events.push(Event { cursor: journal.cursor(), at: now_ms(), event: ServerMsg::Notify {
+                host: "laptop".into(), pane: String::new(), kind, title: "Connection changed".into(), body: String::new(), agent: None,
+            }});
+        }
+        save(&journal);
+        let completion = record(&done()).unwrap();
+        let (rows, tip, gap) = resume(Some(&baseline));
+        assert_eq!(rows.len(), 3); assert!(!gap); assert_eq!(tip, completion.cursor);
+        let replay: Vec<_> = rows.iter().filter(|e| replayable(&e.event, &[])).collect();
+        assert_eq!(replay.len(), 1); assert_eq!(replay[0].cursor, completion.cursor);
+    }
+
+    #[test]
     fn history_is_bounded_and_reports_gaps() {
         setup(); let (_, old, _) = resume(None);
         for _ in 0..LIMIT+2 { record(&done()); }

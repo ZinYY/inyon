@@ -358,7 +358,10 @@ fn machine_mute_covers_every_channel_future_sessions_offline_hosts_and_preserves
         assert_eq!(organize::get().sessions[0].muted,Some(true),"unmute must not erase individual mute");
         assert!(has_host(&native));
         assert!(crate::notifications::resume(Some(&cursor)).0.is_empty(),"no replay of the muted interval");
-        for e in &events { assert!(!organize::notification_muted(e)); }
+        for e in &events {
+            let connection = matches!(e, ServerMsg::Notify { kind: inyon_protocol::NotifyKind::Online | inyon_protocol::NotifyKind::Offline, .. });
+            assert_eq!(organize::notification_muted(e), connection, "machine connection notices stay disabled after unmute");
+        }
         close_client(&nc); close_client(&wc);
     });
 }

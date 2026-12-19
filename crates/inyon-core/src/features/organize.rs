@@ -229,7 +229,10 @@ pub fn mute_native(host: &str, muted: bool) -> HubResult<()> {
 /// A notification can use either its live pane or its native conversation identity.
 /// Reconcile only for a host with muted marks, including the first event after restart.
 pub fn notification_muted(msg: &inyon_protocol::ServerMsg) -> bool {
-    use inyon_protocol::ServerMsg;
+    use inyon_protocol::{NotifyKind, ServerMsg};
+    // Connection state remains visible in overviews, but never alerts through any
+    // delivery channel. This also suppresses old journal entries during replay.
+    if matches!(msg, ServerMsg::Notify { kind: NotifyKind::Online | NotifyKind::Offline, .. }) { return true; }
     let (host, pane, conv) = match msg {
         ServerMsg::Notify { host, pane, .. } | ServerMsg::CompanionReply { host, pane, .. } => (host, Some(pane.as_str()), None),
         ServerMsg::NativeNotify { host, session, .. } => { if native_muted(host) { return true; } (host, None, Some(session.as_str())) },

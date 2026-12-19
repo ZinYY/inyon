@@ -679,6 +679,55 @@ mod tests {
         });
     }
 
+    #[test]
+    fn machine_connection_notices_never_reach_apps_push_or_history() {
+        crate::test_util::block(async {
+            organize::reset();
+            inyon_core::platform::store::use_store(Rc::new(inyon_core::platform::store::MemoryStore::new()));
+            let mut clients = Vec::new();
+            let mut outputs = Vec::new();
+            // Legacy browser, resumable browser, and Android background monitor.
+            for mode in 0..3 {
+                let output = Rc::new(RefCell::new(Vec::new()));
+                let out = output.clone();
+                let c = new_client(move |m| out.borrow_mut().push(m.clone()));
+                add(&c);
+                if mode == 2 { mark_monitor(&c); }
+                if mode != 0 { client_message(&c, r#"{"t":"sub.notifications"}"#); }
+                output.borrow_mut().clear();
+                clients.push(c); outputs.push(output);
+            }
+            let push = Rc::new(RefCell::new(Vec::new()));
+            let out = push.clone(); on_notice(move |m| out.borrow_mut().push(m.clone()));
+            let (_, cursor, _) = crate::notifications::resume(None);
+            let notice = |kind| ServerMsg::Notify {
+                host: "laptop".into(), pane: String::new(), kind,
+                title: "San Diego laptop".into(), body: "Connection changed".into(), agent: None,
+            };
+            for kind in [NotifyKind::Offline, NotifyKind::Online] {
+                let n = notice(kind);
+                announce(&n);
+                assert!(crate::notifications::record(&n).is_none());
+                assert!(!crate::notifications::replayable(&n, &[]));
+            }
+            assert!(outputs.iter().all(|o| o.borrow().is_empty()));
+            assert!(push.borrow().is_empty());
+            assert!(crate::notifications::resume(Some(&cursor)).0.is_empty());
+            for kind in [NotifyKind::Done, NotifyKind::Waiting] { announce(&notice(kind)); }
+            assert!(outputs.iter().all(|o| o.borrow().len() == 2));
+            assert_eq!(push.borrow().len(), 2);
+            // Status snapshots still reach every client, including the background monitor.
+            for status in [inyon_protocol::HostStatus::Error, inyon_protocol::HostStatus::Online] {
+                let mut host = machine("idle", ""); host.status = status;
+                announce(&ServerMsg::Overview { hosts: vec![host], organize: None });
+                for out in &outputs {
+                    assert!(matches!(out.borrow().last(), Some(ServerMsg::Overview { hosts, .. }) if hosts[0].status == status));
+                }
+            }
+            for c in clients { close_client(&c); }
+        });
+    }
+
     fn machine(state: &str, activity: &str) -> inyon_protocol::HostState {
         serde_json::from_value(serde_json::json!({
             "config": { "id": "h", "name": "h", "kind": "ssh" }, "status": "online", "integration": "unknown", "tmux": "ok", "agents": [], "updatedAt": 0,
