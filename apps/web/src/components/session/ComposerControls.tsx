@@ -3,7 +3,7 @@ import clsx from 'clsx'
 import { AlertCircle, ChevronDown, Clock3, Gauge, Plug, Shield, Target, Zap } from 'lucide-react'
 import { agentDef, type AgentKind, type AgentDef, type ChosenControls } from '@inyon/protocol'
 import type { SessionModel } from './useSession.ts'
-import { currentModelId } from './useSession.ts'
+import { claudeModelIdentity, currentModelId } from './useSession.ts'
 import { modelName } from '../../lib/format.ts'
 import { goalStatus, goalSummary } from '../../lib/goal.ts'
 import { Button, Field, Menu, Sheet, inputClass, type MenuItem } from '../ui/primitives.tsx'
@@ -95,7 +95,9 @@ export function ComposerControls({ s }: { s: SessionModel }) {
   const modelId = currentModelId(def, status, info?.model)
   // a catalog id (OpenCode's "provider/model") reads better as its label, without the provider prefix
   const listed = def.models.find((m) => m.id === modelId)?.label.split(' · ').pop()
-  const modelLabel = listed ?? status?.model ?? (info?.model ? modelName(info.model) : 'Default model')
+  const modelLabel = agent === 'claude'
+    ? listed ?? (modelName(claudeModelIdentity(status, info?.model)) || 'Default model')
+    : listed ?? status?.model ?? (info?.model ? modelName(info.model) : 'Default model')
   const mode = s.screen?.mode ?? s.ref?.pane.agent?.mode ?? info?.mode
   // picks waiting for the agent to be free, or that didn't take
   const chosen = info?.chosen

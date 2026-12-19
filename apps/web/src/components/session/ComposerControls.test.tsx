@@ -113,3 +113,16 @@ describe('a pick made while the agent works waits, and says so', () => {
     expect(dropChosen).toHaveBeenCalledTimes(1)
   })
 })
+
+
+test('Claude composer shows the reported version and Max without selecting another model', async () => {
+  const legacy = { ...session(), status: { model: 'Opus 4.6', modelId: 'claude-opus-4-6', effort: 'max', updatedAt: 1 }, efforts: AGENTS.claude.efforts } as SessionModel
+  const { rerender } = await render(<ComposerControls s={legacy} />)
+  expect(screen.getByTitle('Model').textContent).toContain('Opus 4.6')
+  expect(screen.getByTitle('Reasoning effort: Max').textContent).toContain('Max')
+  expect(screen.queryByText('Opus 5.5')).toBeNull()
+  rerender(<ComposerControls s={{ ...legacy, status: { ...legacy.status!, model: undefined } }} />)
+  expect(screen.getByTitle('Model').textContent).toContain('Opus 4.6')
+  rerender(<ComposerControls s={{ ...legacy, status: { ...legacy.status!, model: 'Opus 5.5' } }} />)
+  expect(screen.getByTitle('Model').textContent).toContain('Opus 4.6')
+})

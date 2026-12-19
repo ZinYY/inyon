@@ -3,6 +3,7 @@ import { agentDef, AGENTS, chatKey, type AgentKind, type AgentStatus } from '@in
 import { api } from '../../lib/api.ts'
 import { toast, useStore } from '../../lib/store.ts'
 import { allPanes } from '../../lib/overview.ts'
+import { modelName } from '../../lib/format.ts'
 import { copyText } from '../../lib/clipboard.ts'
 import { useAgentCatalog } from './useAgentCatalog.ts'
 import { confirmAction } from '../Confirm.tsx'
@@ -177,9 +178,21 @@ export function openCodeStatus(record?: AgentStatus, live?: AgentStatus): AgentS
   return out
 }
 
+/** A concrete native ID is authoritative; a family alias can use its reported display name. */
+export function claudeModelIdentity(status?: AgentStatus, model?: string) {
+  return /^claude-[a-z]+-\d/i.test(status?.modelId ?? '') ? status!.modelId : status?.model ?? status?.modelId ?? model
+}
+
 /** Claude reports "Opus 5.5"; map to the alias we send. An exact id (OpenCode's "provider/model") wins over any name. */
 export function currentModelId(def: (typeof AGENTS)[AgentKind] | undefined, status?: AgentStatus, model?: string) {
   if (!def) return undefined
+  if (def.kind === 'claude') {
+    const identity = claudeModelIdentity(status, model)?.toLowerCase()
+    const label = modelName(identity).toLowerCase()
+    // "opus" is a launch alias, not proof that any Opus release is the catalog's
+    // current version. Only an exact ID or versioned label may select that row.
+    return def.models.find((m) => m.id.toLowerCase() === identity || m.label.toLowerCase() === label)?.id
+  }
   if (status?.modelId && def.models.some((m) => m.id === status.modelId)) return status.modelId
   // agy can put the exact catalog label (e.g. Orchestrator (Neon)) in modelId.
   // Prefer that unambiguous identity to the footer's underlying Gemini model name.

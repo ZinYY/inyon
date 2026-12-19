@@ -122,3 +122,24 @@ test('Orchestrator catalog identity wins over the underlying model shown in its 
   expect(currentModelId(def, { modelId: 'Orchestrator (Neon)', model: 'Orchestrator · Gemini 4 Neon', effort: 'xhigh', updatedAt: 1 })).toBe('gemini-pro-orchestrator-neon')
   expect(currentModelId(def, { modelId: 'gemini-4-neon', model: 'Gemini 4 Neon', updatedAt: 1 })).toBe('gemini-4-neon')
 })
+
+
+test('Claude family aliases never relabel a different concrete version', () => {
+  for (const [id, label] of [['claude-opus-4-6', 'Opus 4.6'], ['claude-opus-4-6[1m]', 'Opus 4.6'], ['claude-sonnet-4-5', 'Sonnet 4.5'], ['claude-haiku-4-5-20251001', 'Haiku 4.5']]) {
+    expect(currentModelId(AGENTS.claude, { modelId: id, model: label, updatedAt: 1 })).toBeUndefined()
+    expect(currentModelId(AGENTS.claude, { model: label, updatedAt: 1 })).toBeUndefined()
+    expect(currentModelId(AGENTS.claude, undefined, id)).toBeUndefined()
+  }
+  expect(currentModelId(AGENTS.claude, { modelId: 'claude-opus-5-5', model: 'Opus 5.5', updatedAt: 1 })).toBe('opus')
+  expect(currentModelId(AGENTS.claude, { modelId: 'opus', updatedAt: 1 })).toBe('opus')
+  expect(currentModelId(AGENTS.claude, { modelId: 'opus', model: 'Opus 4.6', updatedAt: 1 })).toBeUndefined()
+  expect(currentModelId(AGENTS.claude, { modelId: 'claude-opus-4-6', model: 'Opus 5.5', updatedAt: 1 })).toBeUndefined()
+})
+
+test('an older Claude version does not inherit current-family context or default effort', async () => {
+  useStore.setState({ hosts: [host('box', { panes: [agentPane('%1', 'claude', { agent: { kind: 'claude', pid: 1, state: 'idle', status: { model: 'Opus 4.6', modelId: 'claude-opus-4-6', effort: 'default', updatedAt: 1 } } })] })] })
+  const { result } = renderHook(() => useSession('box', '%1'))
+  await flush()
+  expect(result.current.status?.contextSize).toBeUndefined()
+  expect(result.current.status?.effort).toBe('default')
+})
