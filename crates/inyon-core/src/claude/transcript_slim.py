@@ -12,7 +12,9 @@ def slim_line(line):
     # Keep a valid placeholder, including for the final line: readers must commit
     # its original byte count even when there is no later record to flush it.
     if DIAGNOSTIC.match(line):
-        return b'{}\n'
+        # A tiny marker lets a pending missing answer retry its native snapshot
+        # index. Request payloads, credentials and repeated context stay local.
+        return b'{"type":"api-request"}\n' if re.match(rb'^\s*\{\s*"type"\s*:\s*"api-request"\s*[,}]', line) else b'{}\n'
     return IMAGE.sub(lambda m: m.group(1) + '…'.encode(), line) if b'base64' in line else line
 
 

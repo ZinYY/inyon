@@ -120,6 +120,20 @@ fn recovered_windows_prompt_precedes_its_answer_in_history_and_live_normalizatio
 }
 
 #[test]
+fn recovered_windows_final_markdown_is_a_persistent_assistant_item_before_completion() {
+    let text = "**Balboa Park**\n\n| Stop | Time |\n| --- | --- |\n| Garden | Morning |\n\n$T = 2 + 3$";
+    let branch = serde_json::from_value(json!({"prefixes":{"stop":{
+        "type":"assistant", "uuid":"missing-final", "timestamp":"2026-01-01T00:00:03Z",
+        "message":{"id":"missing-final","role":"assistant","content":[{"type":"text","text":text}]}
+    }}})).unwrap();
+    let stop = json!({"type":"system","subtype":"stop_hook_summary","uuid":"stop","parentUuid":"missing-final"});
+    let items = ChatWatcher::normalize_branch_entry(false, Some(AgentKind::Claude), &stop, &mut new_meta(), Some(&branch));
+    assert_eq!(items.len(), 1);
+    assert_match(&items[0], json!({"kind":"assistant","uuid":"missing-final:0","block":{"type":"text","text":text}}));
+    assert!(ChatWatcher::normalize_branch_entry(false, Some(AgentKind::Claude), &stop, &mut new_meta(), None).is_empty());
+}
+
+#[test]
 fn bursts_of_terminal_output_do_not_overlap_screen_reads() {
     run(|| async {
         let (fake, w) = draft_box();

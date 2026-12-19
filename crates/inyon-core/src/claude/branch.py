@@ -3,6 +3,7 @@ import json
 import hashlib
 import re
 import sys
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,10 +26,69 @@ def timestamp_ms(value):
         return None
 
 
+class RequestHistory:
+    """Small, text-only projection of Claude's native keep/tail request snapshots."""
+    def __init__(self):
+        self.blobs = OrderedDict()
+        self.bytes = 0
+        self.refs = []
+        self.session = None
+
+    def apply(self, row):
+        session = row.get('sessionId')
+        if not isinstance(session, str):
+            return None
+        if row.get('type') == 'api-request-blob':
+            key, message = row.get('hash'), row.get('message')
+            if not isinstance(key, str) or not isinstance(message, dict):
+                return None
+            content = message.get('content')
+            blocks = content if isinstance(content, list) else []
+            texts = [b['text'] for b in blocks if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str)]
+            text = content if isinstance(content, str) else '\n\n'.join(texts)
+            if len(text) > 200000:
+                return None
+            projection = {'session': session, 'role': message.get('role'), 'text': text,
+                          'results': [b.get('tool_use_id') for b in blocks if isinstance(b, dict) and b.get('type') == 'tool_result'],
+                          'calls': any(isinstance(b, dict) and b.get('type') == 'tool_use' for b in blocks)}
+            old = self.blobs.pop(key, None)
+            self.bytes -= len(old['text']) if old else 0
+            self.blobs[key] = projection
+            self.bytes += len(text)
+            while len(self.blobs) > 2048 or self.bytes > 4 * 1024 * 1024:
+                self.bytes -= len(self.blobs.popitem(last=False)[1]['text'])
+            return None
+        if row.get('type') != 'api-request':
+            return None
+        keep, tail = row.get('keep'), row.get('tail')
+        if session != self.session:
+            self.refs, self.session = [], session
+        if type(keep) is not int or keep < 0 or keep > len(self.refs) or not isinstance(tail, list) or keep + len(tail) > 4096 or not all(isinstance(h, str) for h in tail):
+            self.refs = []
+            return None
+        self.refs = self.refs[:keep] + tail
+        if len(self.refs) < 3:
+            return None
+        triple = [self.blobs.get(h) for h in self.refs[-3:]]
+        if any(not b or b['session'] != session for b in triple):
+            return None
+        previous, answer, prompt = triple
+        if previous['role'] != 'user' or not previous['results'] or not all(isinstance(i, str) for i in previous['results']):
+            return None
+        if answer['role'] != 'assistant' or answer['calls'] or answer['results'] or not answer['text'].strip():
+            return None
+        if prompt['role'] != 'user' or prompt['results'] or not prompt['text'].strip():
+            return None
+        return previous, answer, prompt
+
+
 def index(lines, before=None, since=0, windows_psmux=False, history=()):
     parents = {}
     snapshots, session_ids, directories = [], set(), {}
     tool_gaps = {}
+    completion_ids, native_sessions, human_texts = set(), {}, {}
+    completion_replies, conflicting, completion_checked = {}, set(), set()
+    requests, last_human = RequestHistory(), None
     assistant_groups, result_calls, calls = {}, {}, {}
     leaf = None
     size = 0
@@ -42,6 +102,35 @@ def index(lines, before=None, since=0, windows_psmux=False, history=()):
         except (ValueError, UnicodeError):
             continue
         if windows_psmux:
+            triple = requests.apply(row)
+            if row.get('type') == 'api-request' and last_human:
+                session = row.get('sessionId')
+                requested, submitted = timestamp_ms(row.get('timestamp')), timestamp_ms(times.get(last_human))
+                # Both sides of the missing answer must have native identity:
+                # the next prompt's parent chain names this exact completion,
+                # and the preceding tool result names the exact API tool call.
+                at, seen = parents.get(last_human), set()
+                while at in completion_ids and at not in seen and parents.get(at) in parents:
+                    seen.add(at)
+                    at = parents[at]
+                gap = tool_gaps.get(at) if at in completion_ids else None
+                completed = timestamp_ms(times.get(at))
+                eligible = gap and requested is not None and submitted is not None and completed is not None and completed <= submitted and 0 <= requested - submitted <= 120000
+                if eligible:
+                    completion_checked.add(at)
+                if triple and eligible:
+                    previous, answer, prompt = triple
+                    missing, prior = gap
+                    ids = result_calls.get(prior, [])
+                    if (missing not in parents and ids and set(ids) == set(previous['results'])
+                            and all(native_sessions.get(u) == session for u in (at, prior, last_human))
+                            and prompt_text(human_texts.get(last_human)) == prompt_text(prompt['text'])):
+                        record = {'type': 'assistant', 'uuid': missing, 'parentUuid': prior,
+                                  'timestamp': times.get(at, ''), 'message': {'id': missing, 'role': 'assistant',
+                                  'content': [{'type': 'text', 'text': answer['text']}]}}
+                        if at in completion_replies and completion_replies[at] != record:
+                            conflicting.add(at)
+                        completion_replies[at] = record
             if isinstance(row.get('sessionId'), str):
                 session_ids.add(row['sessionId'])
             if row.get('type') == 'file-history-snapshot' and not row.get('isSnapshotUpdate'):
@@ -74,6 +163,7 @@ def index(lines, before=None, since=0, windows_psmux=False, history=()):
                     calls[block.get('id')] = uid
         elif row.get('type') == 'user':
             result_calls[uid] = [b.get('tool_use_id') for b in content if isinstance(b, dict) and b.get('type') == 'tool_result'] if isinstance(content, list) else []
+        native_sessions[uid] = row.get('sessionId')
         kinds[uid] = row.get('type')
         times[uid] = row.get('timestamp', '')
         directories[uid] = row.get('cwd')
@@ -82,6 +172,10 @@ def index(lines, before=None, since=0, windows_psmux=False, history=()):
                 human.add(uid)
             elif isinstance(content, list) and content and all(isinstance(b, dict) and b.get('type') != 'tool_result' for b in content):
                 human.add(uid)
+        if uid in human:
+            blocks = content if isinstance(content, list) else []
+            human_texts[uid] = content if isinstance(content, str) else '\n\n'.join(b['text'] for b in blocks if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str))
+            last_human = uid
         if before and offset >= since and row.get('type') == 'user' and not row.get('isMeta'):
             if isinstance(content, str) and not content.lstrip().startswith('<command-'):
                 new_turn = True
@@ -94,6 +188,8 @@ def index(lines, before=None, since=0, windows_psmux=False, history=()):
         # missing input. Explicit roots, human turns and known rewind parents
         # never use this fallback. Resolve forward references after the scan.
         completion = row.get('type') == 'system' and row.get('subtype') in ('stop_hook_summary', 'turn_duration')
+        if completion:
+            completion_ids.add(uid)
         # Completion metadata can reference a final response that Windows never
         # persisted. It must not cut off the preceding verified conversation.
         # Repeated snapshots of one UUID keep their first continuity edge;
@@ -209,10 +305,18 @@ def index(lines, before=None, since=0, windows_psmux=False, history=()):
                     prefixes[uid] = {'type': 'user', 'uuid': mid,
                                      'timestamp': datetime.fromtimestamp(matches[0][0] / 1000, timezone.utc).isoformat().replace('+00:00', 'Z'),
                                      'message': {'role': 'user', 'content': matches[0][1]}}
+    # Recovered text belongs immediately before its verified completion marker,
+    # never at the later request's physical file position. A native row wins if
+    # it arrives late; a rewind excludes the completion and its recovered text.
+    for uid, record in completion_replies.items():
+        if uid in active and uid not in conflicting and record['uuid'] not in parents:
+            prefixes[uid] = record
+    completion_pending = windows_psmux and any(uid in active and uid in gaps and uid not in prefixes and uid not in completion_checked for uid in completion_ids)
     discarded = sorted(set(parents) - active)
     signature = hashlib.sha256(json.dumps([discarded, sorted((k, v) for k, v in gaps.items() if k in active), prefixes], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return {'known': list(active), 'discarded': discarded, 'leaf': leaf, 'size': size, 'signature': signature,
             'bridged': bool(gaps), 'prefixes': prefixes, 'repair_enabled': windows_psmux,
+            'completion_pending': completion_pending,
             'repair_pending': windows_psmux and any(kinds.get(uid) == 'assistant' and isinstance(parents[uid], str)
                 and parents[uid] not in parents and uid not in prefixes for uid in active)}
 

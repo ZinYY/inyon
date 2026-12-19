@@ -23,6 +23,8 @@ pub struct Branch {
     #[serde(default)]
     repair_enabled: bool,
     #[serde(default)]
+    completion_pending: bool,
+    #[serde(default)]
     signature: Option<String>,
 }
 impl Branch {
@@ -47,6 +49,10 @@ impl Branch {
     /// Ask for a fresh chain before showing the new branch or saving it to cache.
     pub fn observe(&mut self, entry: &Value, offset: u64) -> bool {
         if offset < self.size || entry.get("isSidechain").and_then(Value::as_bool) == Some(true) { return false; }
+        if self.completion_pending && entry.get("type").and_then(Value::as_str) == Some("api-request") {
+            self.completion_pending = false;
+            return true;
+        }
         if self.repair_pending && entry.get("type").and_then(Value::as_str) == Some("last-prompt") { return true; }
         let Some(id) = entry.get("uuid").and_then(Value::as_str) else { return false };
         if entry.get("parentUuid").is_none() { return false; }
@@ -56,6 +62,13 @@ impl Branch {
             self.repair_pending = true;
             // Native history/snapshot receipts can already exist even when
             // this Windows build never appends a last-prompt record.
+            return true;
+        }
+        if self.repair_enabled && entry.get("type").and_then(Value::as_str) == Some("system")
+            && !self.known.contains(id)
+            && matches!(entry.get("subtype").and_then(Value::as_str), Some("stop_hook_summary" | "turn_duration"))
+            && parent.is_some_and(|p| !self.known.contains(p)) {
+            self.completion_pending = true;
             return true;
         }
         let human = entry.get("type").and_then(Value::as_str) == Some("user")
@@ -128,6 +141,21 @@ pub fn confirmation(lines: &[String], items: &[inyon_protocol::ChatItem]) -> Opt
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn missing_completion_retries_once_when_a_native_request_snapshot_arrives() {
+        let mut branch: Branch = serde_json::from_value(json!({"known":["result"],"leaf":"result","size":100,"repair_enabled":true})).unwrap();
+        let stop = json!({"type":"system","subtype":"stop_hook_summary","uuid":"stop","parentUuid":"missing-final"});
+        assert!(branch.observe(&stop, 100));
+        let marker = json!({"type":"api-request"});
+        assert!(!branch.observe(&marker, 90), "old snapshot does not trigger a refresh");
+        assert!(branch.observe(&marker, 200));
+        assert!(!branch.observe(&marker, 201), "coalesce consecutive request markers");
+        let mut loaded: Branch = serde_json::from_value(json!({"known":["result","stop"],"leaf":"stop","size":300,"repair_enabled":true,"completion_pending":true})).unwrap();
+        assert!(!loaded.observe(&stop, 301), "duplicate metadata is not a new gap");
+        assert!(loaded.observe(&marker, 400));
+        assert!(!Branch::default().observe(&marker, 0));
+    }
+
     #[test]
     fn unchanged_branch_projections_resume_at_the_saved_offset() {
         let branch: Branch = serde_json::from_value(json!({"bridged":true,"discarded":["old"],"signature":"same"})).unwrap();

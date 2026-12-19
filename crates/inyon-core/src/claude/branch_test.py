@@ -1,13 +1,93 @@
 import json
 import unittest
-from branch import index
+from branch import index, RequestHistory
 
 
 def line(uid, parent, **extra):
     return (json.dumps({'type': 'user', 'uuid': uid, 'parentUuid': parent, **extra}, ensure_ascii=False) + '\n').encode()
 
 
+def missing_answer_records():
+    stamp = lambda s: f'2026-01-01T00:00:{s:02d}Z'
+    native = lambda uid, parent, **kw: line(uid, parent, sessionId='san-diego-session', **kw)
+    records = [native('question', None, timestamp=stamp(0), message={'content': 'Where can I walk in San Diego?'}),
+               native('call', 'question', type='assistant', timestamp=stamp(1), message={'content': [{'type':'tool_use', 'id':'walk-tool'}]}),
+               native('result', 'call', timestamp=stamp(2), message={'content': [{'type':'tool_result', 'tool_use_id':'walk-tool'}]}),
+               native('stop', 'missing-answer', type='system', subtype='stop_hook_summary', timestamp=stamp(3)),
+               native('end', 'stop', type='system', subtype='turn_duration', timestamp=stamp(3)),
+               native('next-question', 'end', timestamp=stamp(5), message={'content': 'And where can I see the sunset?'})]
+    blob = lambda key, role, content: {'type':'api-request-blob','sessionId':'san-diego-session','hash':key,'message':{'role':role,'content':content}}
+    snapshots = [blob('tool', 'user', [{'type':'tool_result','tool_use_id':'walk-tool'}]),
+                 blob('reply', 'assistant', [{'type':'thinking','thinking':'private internal text'},
+                                             {'type':'text','text':'**Balboa Park** is a good place for a walk.\n\nBring water.'}]),
+                 blob('prompt', 'user', [{'type':'text','text':'And where can I see the sunset?'}]),
+                 {'type':'api-request','sessionId':'san-diego-session','timestamp':stamp(6),'keep':0,'tail':['tool','reply','prompt']}]
+    return records, snapshots
+
+
+def encode(rows):
+    return [(json.dumps(row)+'\n').encode() for row in rows]
+
+
 class BranchTests(unittest.TestCase):
+    def test_missing_final_answer_uses_exact_native_snapshot_and_completion_identity(self):
+        records, snapshots = missing_answer_records()
+        result = index(records + encode(snapshots), windows_psmux=True)
+        answer = result['prefixes']['stop']
+        self.assertEqual(answer['uuid'], 'missing-answer')
+        self.assertEqual(answer['timestamp'], '2026-01-01T00:00:03Z')
+        self.assertEqual(answer['message']['content'], [{'type':'text','text':'**Balboa Park** is a good place for a walk.\n\nBring water.'}])
+        self.assertNotIn('private internal', json.dumps(result))
+        self.assertNotIn('api-request', json.dumps(result))
+        self.assertFalse(result['completion_pending'])
+        pending = index(records[:5], windows_psmux=True)
+        self.assertTrue(pending['completion_pending'])
+        self.assertNotEqual(pending['signature'], result['signature'])
+        self.assertFalse(index(records + encode(snapshots))['prefixes'], 'other platforms unchanged')
+
+    def test_snapshot_recovery_rejects_unmatched_or_untrusted_context(self):
+        records, source = missing_answer_records()
+        mutations = [lambda s: s[0]['message']['content'][0].update(tool_use_id='another-tool'),
+                     lambda s: s[2]['message']['content'][0].update(text='Another question'),
+                     lambda s: s[1].update(sessionId='other-session'),
+                     lambda s: s[-1].update(sessionId='other-session'),
+                     lambda s: s[-1].update(timestamp='2025-01-01T00:00:00Z'),
+                     lambda s: s[1]['message']['content'].append({'type':'tool_use','id':'still-working'}),
+                     lambda s: s[-1].update(keep=100),
+                     lambda s: s[-1].update(tail=['unknown','reply','prompt'])]
+        for mutate in mutations:
+            snapshots = json.loads(json.dumps(source))
+            mutate(snapshots)
+            self.assertFalse(index(records + encode(snapshots), windows_psmux=True)['prefixes'])
+        # A failed attempt doesn't rescan the whole transcript on every tool request.
+        snapshots = source[:-1] + [dict(source[-1], tail=['unknown','reply','prompt'])]
+        self.assertFalse(index(records + encode(snapshots), windows_psmux=True)['completion_pending'])
+        unrelated = records[:-1] + [line('next-question','question',sessionId='san-diego-session',timestamp='2026-01-01T00:00:05Z',message={'content':'And where can I see the sunset?'})]
+        self.assertFalse(index(unrelated + encode(source), windows_psmux=True)['prefixes'])
+
+    def test_native_late_record_rewind_and_ambiguous_snapshot_prevent_duplicate_recovery(self):
+        records, snapshots = missing_answer_records()
+        raw = records + encode(snapshots)
+        late = line('missing-answer','result',type='assistant',message={'content':[{'type':'text','text':'Native answer.'}]})
+        self.assertFalse(index(raw+[late],windows_psmux=True)['prefixes'])
+        self.assertFalse(index(raw+[line('rewound','question')],windows_psmux=True)['prefixes'])
+        other = json.loads(json.dumps(snapshots))
+        other[1]['message']['content'][1]['text'] = 'Conflicting answer.'
+        self.assertFalse(index(raw+encode(other),windows_psmux=True)['prefixes'])
+        self.assertEqual(index(raw+encode(snapshots),windows_psmux=True)['prefixes'],index(raw,windows_psmux=True)['prefixes'])
+
+    def test_native_request_keep_tail_is_incremental_and_projection_is_bounded(self):
+        records, snapshots = missing_answer_records()
+        first = dict(snapshots[-1], tail=['tool','reply'])
+        second = dict(snapshots[-1], keep=2, tail=['prompt'])
+        result = index(records+encode(snapshots[:-1]+[first,second]),windows_psmux=True)
+        self.assertIn('stop',result['prefixes'])
+        wire = RequestHistory()
+        for n in range(2100):
+            wire.apply({'type':'api-request-blob','sessionId':'s','hash':str(n),'message':{'role':'assistant','content':'x'*3000}})
+        self.assertLessEqual(len(wire.blobs),2048)
+        self.assertLessEqual(wire.bytes,4*1024*1024)
+
     def test_windows_completion_metadata_with_missing_parent_keeps_history(self):
         raw = [line('question', None, message={'content': 'What is San Diego like in spring?'}),
                line('answer', 'question', type='assistant'),
