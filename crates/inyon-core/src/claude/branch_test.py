@@ -8,6 +8,40 @@ def line(uid, parent, **extra):
 
 
 class BranchTests(unittest.TestCase):
+    def test_windows_completion_metadata_with_missing_parent_keeps_history(self):
+        raw = [line('question', None, message={'content': 'What is San Diego like in spring?'}),
+               line('answer', 'question', type='assistant'),
+               line('stop', 'unpersisted-final-response', type='system', subtype='stop_hook_summary'),
+               line('end', 'stop', type='system', subtype='turn_duration')]
+        repaired = index(raw, windows_psmux=True)
+        self.assertEqual(set(repaired['known']), {'question', 'answer', 'stop', 'end'})
+        self.assertFalse(repaired['prefixes'], 'do not invent the unpersisted final answer')
+        self.assertNotEqual(repaired['signature'], index(raw)['signature'], 'rebuild the old empty cache')
+        self.assertEqual(set(index(raw)['known']), {'stop', 'end'})
+        direct = raw[:2] + [line('end', 'unpersisted-final-response', type='system', subtype='turn_duration')]
+        self.assertEqual(set(index(direct, windows_psmux=True)['known']), {'question', 'answer', 'end'})
+        for end in [line('end', None, type='system', subtype='turn_duration'),
+                    line('end', 'missing', type='system', subtype='unrelated')]:
+            self.assertEqual(set(index(raw[:2] + [end], windows_psmux=True)['known']), {'end'})
+        # Known parents are authoritative, including a rewind's older ancestor.
+        rewound = raw + [line('replacement', 'question', type='assistant'),
+                         line('stop2', 'missing-again', type='system', subtype='stop_hook_summary')]
+        self.assertEqual(set(index(rewound, windows_psmux=True)['known']), {'question', 'replacement', 'stop2'})
+        forward = raw[:2] + [line('stop', 'late-response', type='system', subtype='stop_hook_summary'),
+                            line('late-response', None, type='assistant'), line('end', 'stop', type='system', subtype='turn_duration')]
+        self.assertEqual(set(index(forward, windows_psmux=True)['known']), {'late-response', 'stop', 'end'})
+
+    def test_repeated_windows_records_preserve_the_first_missing_parent_bridge(self):
+        raw = [line('question', None, message={'content': 'Suggest a walk in San Diego.'}),
+               line('first', 'question', type='assistant'),
+               line('next', 'missing-input', type='assistant')]
+        first = index(raw, windows_psmux=True)
+        repeated = index(raw + [raw[-1], raw[-1]], windows_psmux=True)
+        self.assertEqual(set(first['known']), set(repeated['known']))
+        self.assertEqual(first['signature'], repeated['signature'])
+        raw += [raw[-1], line('stop', 'missing-final', type='system', subtype='stop_hook_summary')]
+        self.assertEqual(set(index(raw + [raw[-1]], windows_psmux=True)['known']), {'question', 'first', 'next', 'stop'})
+
     def test_windows_resume_gap_retains_verified_history_without_inventing_input(self):
         raw = [line('morning', None, message={'content': 'A quiet San Diego morning?'}),
                line('reply', 'morning', type='assistant'),

@@ -93,7 +93,12 @@ def index(lines, before=None, since=0, windows_psmux=False, history=()):
         # Keep the preceding verified segment as history, without inventing the
         # missing input. Explicit roots, human turns and known rewind parents
         # never use this fallback. Resolve forward references after the scan.
-        if windows_psmux and row.get('type') == 'assistant' and isinstance(parent, str) and leaf:
+        completion = row.get('type') == 'system' and row.get('subtype') in ('stop_hook_summary', 'turn_duration')
+        # Completion metadata can reference a final response that Windows never
+        # persisted. It must not cut off the preceding verified conversation.
+        # Repeated snapshots of one UUID keep their first continuity edge;
+        # overwriting it with the previous leaf can create a self-loop.
+        if windows_psmux and (row.get('type') == 'assistant' or completion) and isinstance(parent, str) and leaf and uid not in parents:
             tool_gaps[uid] = (parent, leaf)
         # Compaction starts a new context, but its earlier conversation is still history.
         if row.get('subtype') == 'compact_boundary' and parent is None:
