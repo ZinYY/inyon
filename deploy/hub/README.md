@@ -1,6 +1,12 @@
 # Inyon hub in a container
 
-The image Railway and Render build for a hub in the cloud: tmux, the release's `inyon` (with the hub built in) on `127.0.0.1:4777`, and Caddy in front of it on `$PORT`. How to deploy it is in the docs: [Running a hub](https://inyon.tech/docs/hub/#in-the-cloud).
+This is an inherited deployment template. Its Dockerfile still uses upstream
+release URLs and the upstream signing key; it does not currently install ZinYY's
+modified edition. For this fork, use [ZinYY/inyon Releases](https://github.com/ZinYY/inyon/releases/latest)
+and the [main README](../../README.md). Adapting this template requires matching
+the release source, signing key and available architectures.
+
+The image Railway and Render build for a hub in the cloud: tmux, the release's `inyon` (with the hub built in) on `127.0.0.1:4777`, and Caddy in front of it on `$PORT`. How to deploy it is in the docs: [Running a hub](../../site/docs/hub.md#in-the-cloud).
 
 | File | What it does |
 |---|---|
