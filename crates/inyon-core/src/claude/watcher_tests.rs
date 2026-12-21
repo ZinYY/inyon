@@ -160,6 +160,10 @@ fn agy_rewrite_keeps_previous_view_until_complete_then_removes_obsolete_steps() 
         agy_test_ready(&stream, 200);
         assert_eq!(w.items().len(), 1);
         assert!(!reset_texts(&phone).last().unwrap().contains("Obsolete step"));
+        stream.line(r#"{"inyon_agy":"reset"}"#);
+        agy_test_ready(&stream, 0);
+        assert!(w.items().is_empty());
+        assert!(load_chat("agy-rewrite:%9").is_none(), "an empty committed file must not resurrect its old disk preview");
         watchers().stop("agy-rewrite:%9");
     });
 }

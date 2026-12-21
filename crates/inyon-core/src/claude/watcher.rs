@@ -1780,6 +1780,7 @@ impl ChatWatcher {
                     if needs_snapshot {
                         let mut meta = new_meta();
                         let items = doc.borrow().items(&mut meta);
+                        let empty = items.is_empty();
                         {
                             let mut st = w.st.borrow_mut();
                             st.meta = meta;
@@ -1787,7 +1788,8 @@ impl ChatWatcher {
                             st.progress = None;
                         }
                         w.publish_snapshot(items);
-                        if first { w.save(); }
+                        if empty { remove_chat(&w.key); }
+                        else if first { w.save(); }
                     } else {
                         w.st.borrow_mut().goal_unsure = false;
                         w.publish_info();
