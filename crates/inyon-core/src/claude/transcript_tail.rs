@@ -68,6 +68,7 @@ pub fn range_command(path: &str, from: u64, to: u64, slim: bool) -> String {
 fn meta_lines() -> String {
     [
         r#""subtype":"(turn_duration|compact_boundary)""#,
+        r#""type":"derived-from""#,
         r#""(startTime|aiTitle|customTitle|goal_status|task_status|bridge_status|backgroundTaskId|taskId|isAsync|agentId)""#,
         "<task-notification>",
         "Remote Control disconnected",
@@ -106,7 +107,9 @@ fn part(path: &str, from: u64, to: u64) -> String {
 pub fn meta_command(path: &str, to: u64, slim: bool, from: u64) -> String {
     let skip = META_SKIP.iter().map(|m| format!("-e {}", shq(m))).collect::<Vec<_>>().join(" ");
     let lines = format!("{} | grep -E {} | grep -v -F {skip}", part(path, from, to), shq(&meta_lines()));
-    slimmed(&format!("if command -v awk >/dev/null 2>&1; then {lines} | LC_ALL=C awk {}; else {lines}; fi", shq(META_TRIM)), slim)
+    let filtered = slimmed(&format!("if command -v awk >/dev/null 2>&1; then {lines} | LC_ALL=C awk {}; else {lines}; fi", shq(META_TRIM)), slim);
+    // Seed clear provenance and the first prompt even when opening only the latest tail.
+    if from == 0 { format!("{}; {filtered}", super::titles::prefix_command(path, to)) } else { filtered }
 }
 
 /// The Codex rollout lines that carry the conversation as a whole: its folder and version

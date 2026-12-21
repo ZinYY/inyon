@@ -1761,22 +1761,21 @@ impl Registry {
                 p.title = title;
             } else {
                 let generic = { let probe = pr.borrow(); p.title.is_empty() || p.title.eq_ignore_ascii_case(&probe.hostname) };
-                if generic {
-                    if let (Some(path), Some(session)) = (info.transcript_path.as_deref(), info.session_id.as_deref()) {
-                        let cached = rt.borrow().claude_titles.get(&pid).cloned().filter(|c| c.path == path && c.session == session);
-                        let title = if cached.as_ref().is_some_and(|c| now_ms().saturating_sub(c.at) < if c.title.is_some() { 15_000 } else { 2_000 }) {
-                            cached.and_then(|c| c.title)
-                        } else {
-                            let title = host.run(&crate::claude::titles::command(path)).await.ok()
-                                .filter(|r| r.code == 0).and_then(|r| crate::claude::titles::parse(&r.stdout, session))
-                                .or_else(|| cached.and_then(|c| c.title));
-                            rt.borrow_mut().claude_titles.insert(pid, crate::claude::titles::CachedTitle {
-                                path: path.to_owned(), session: session.to_owned(), title: title.clone(), at: now_ms(),
-                            });
-                            title
-                        };
-                        p.title = title.unwrap_or_default();
-                    }
+                if let (Some(path), Some(session)) = (info.transcript_path.as_deref(), info.session_id.as_deref()) {
+                    let cached = rt.borrow().claude_titles.get(&pid).cloned().filter(|c| c.path == path && c.session == session);
+                    let title = if cached.as_ref().is_some_and(|c| now_ms().saturating_sub(c.at) < if c.title.is_some() { 15_000 } else { 2_000 }) {
+                        cached.and_then(|c| c.title)
+                    } else {
+                        let title = host.run(&crate::claude::titles::command(path)).await.ok()
+                            .filter(|r| r.code == 0).and_then(|r| crate::claude::titles::parse(&r.stdout, session))
+                            .or_else(|| cached.and_then(|c| c.title));
+                        rt.borrow_mut().claude_titles.insert(pid, crate::claude::titles::CachedTitle {
+                            path: path.to_owned(), session: session.to_owned(), title: title.clone(), at: now_ms(),
+                        });
+                        title
+                    };
+                    if let Some(title) = title { p.title = title; }
+                    else if generic { p.title.clear(); }
                 }
             }
         }

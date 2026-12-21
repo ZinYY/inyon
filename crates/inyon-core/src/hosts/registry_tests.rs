@@ -1625,7 +1625,7 @@ fn claude_titles_in_overview_do_not_require_a_chat_subscription_or_cross_a_clear
         let b = ModeBox::new();
         let fake = Fake::install(|_, cmd, _| {
             if cmd.contains("@@CAP") { ok(&format!("@@CAP %9\n{}\n", idle(""))) }
-            else if cmd.contains("custom-title|ai-title") && cmd.contains("old.jsonl") { ok(r#"{"type":"ai-title","aiTitle":"Study poetry","sessionId":"old"}"#) }
+            else if cmd.contains("Bounded, read-only naming projection") && cmd.contains("old.jsonl") { ok(r#"{"type":"ai-title","aiTitle":"Study poetry","sessionId":"old"}"#) }
             else { ok("") }
         });
         let now = now_ms() as f64 / 1000.0;
@@ -1643,7 +1643,7 @@ fn claude_titles_in_overview_do_not_require_a_chat_subscription_or_cross_a_clear
             registry().annotate_agents(&b.rt, &pr).await.unwrap();
             assert_eq!(pr.borrow().sessions[0].windows[0].panes[0].title, "Study poetry");
         }
-        assert_eq!(fake.cmds().iter().filter(|c| c.contains("custom-title|ai-title")).count(), 1);
+        assert_eq!(fake.cmds().iter().filter(|c| c.contains("Bounded, read-only naming projection")).count(), 1);
         let pr = probe("new", "QIAN-PC");
         registry().annotate_agents(&b.rt, &pr).await.unwrap();
         assert!(pr.borrow().sessions[0].windows[0].panes[0].title.is_empty(), "a new empty conversation cannot borrow the old title");
@@ -1821,5 +1821,44 @@ fn orchestrator_footer_effort_augments_live_quota_without_dropping_it() {
         assert_eq!(status.five_hour.unwrap().pct, inyon_protocol::Num(25.0));
         assert_eq!(status.seven_day.unwrap().pct, inyon_protocol::Num(10.0));
         assert_eq!(status.context_used, Some(inyon_protocol::Num(15000.0)));
+    });
+}
+
+#[test]
+fn claude_clear_child_replaces_stale_named_terminal_without_chat_subscription() {
+    run(|| async {
+        let b = ModeBox::new();
+        let native = Rc::new(RefCell::new(String::new()));
+        let reply = native.clone();
+        let fake = Fake::install(move |_, cmd, _| {
+            if cmd.contains("@@CAP") { ok(&format!("@@CAP %9\n{}\n", idle(""))) }
+            else if cmd.contains("Bounded, read-only naming projection") { ok(&reply.borrow()) }
+            else { ok("") }
+        });
+        let now = now_ms() as f64 / 1000.0;
+        let probe = |session: &str| {
+            let mut p = mode_probe(now);
+            p.hostname = "Qian-PC".into();
+            p.sessions[0].windows[0].panes[0].title = "Old park notes".into();
+            p.hook_panes.insert("%9".into(), HookPaneState { pane:"%9".into(), ts:now,
+                data:json!({"session_id":session,"transcript_path":format!("/s/{session}.jsonl"),"hook_event_name":"Stop"}), agent:None, event:None });
+            Rc::new(RefCell::new(p))
+        };
+        *native.borrow_mut() = concat!(
+            "{\"type\":\"custom-title\",\"customTitle\":\"Old park notes\",\"sessionId\":\"new\"}\n",
+            "{\"type\":\"derived-from\",\"sessionId\":\"new\",\"sessions\":[{\"type\":\"claude_code_session\",\"via\":\"clear\"}]}\n",
+            "{\"type\":\"user\",\"sessionId\":\"new\",\"message\":{\"content\":\"San Diego weather?\"}}\n",
+            "{\"type\":\"custom-title\",\"customTitle\":\"Old park notes\",\"sessionId\":\"new\"}\n"
+        ).into();
+        for _ in 0..2 {
+            let pr = probe("new");
+            registry().annotate_agents(&b.rt, &pr).await.unwrap();
+            assert_eq!(pr.borrow().sessions[0].windows[0].panes[0].title, "San Diego weather?");
+        }
+        assert_eq!(fake.cmds().iter().filter(|c| c.contains("Bounded, read-only naming projection")).count(), 1);
+        *native.borrow_mut() = "{\"type\":\"custom-title\",\"sessionId\":\"resumed\",\"customTitle\":\"La Jolla walk\"}".into();
+        let pr = probe("resumed");
+        registry().annotate_agents(&b.rt, &pr).await.unwrap();
+        assert_eq!(pr.borrow().sessions[0].windows[0].panes[0].title, "La Jolla walk");
     });
 }

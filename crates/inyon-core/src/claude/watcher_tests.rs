@@ -1717,3 +1717,24 @@ fn codex_startup_animation_clears_a_stale_terminal_draft_and_never_reintroduces_
         watchers().stop(KEY);
     });
 }
+
+#[test]
+fn cleared_claude_title_survives_cursor_restore_and_repeated_native_saves() {
+    run(|| async {
+        let (_fake, w) = draft_box();
+        {
+            let mut st = w.st.borrow_mut();
+            st.info.session_id = Some("clear-child".into());
+            for row in [
+                json!({"type":"custom-title","customTitle":"Old park"}),
+                json!({"type":"derived-from","sessions":[{"type":"claude_code_session","via":"clear"}]}),
+                json!({"type":"user","message":{"content":"San Diego weather?"}}),
+            ] { normalize(&row, &mut st.meta, false); }
+            st.meta = load_meta(&save_meta(&st.meta)).unwrap();
+            normalize(&json!({"type":"custom-title","customTitle":"Old park"}), &mut st.meta, false);
+        }
+        assert_eq!(w.recorded_title("clear-child").as_deref(), Some("San Diego weather?"));
+        assert_eq!(w.recorded_title("parent"), None);
+        watchers().stop(KEY);
+    });
+}

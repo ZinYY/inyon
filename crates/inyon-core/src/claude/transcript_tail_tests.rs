@@ -355,4 +355,24 @@ fn a_line_cut_short_by_a_dropped_stream_is_read_again_not_skipped() {
     assert_eq!(r.line(&full[..20]).and_then(|x| x.entry), None);
     assert_eq!(r.offset, at);
     assert_eq!(utf8_length("é🙂"), 6);
+    #[test]
+    fn clear_child_prefix_keeps_naming_provenance_when_only_latest_history_is_opened() {
+        let d = dir();
+        let file = d.path("clear.jsonl");
+        let initial = [
+            json!({"type":"custom-title","customTitle":"Old park"}),
+            json!({"type":"derived-from","sessions":[{"type":"claude_code_session","via":"clear"}]}),
+            json!({"type":"user","message":{"content":"San Diego weather?"}}),
+        ].iter().map(|e| format!("{e}\n")).collect::<String>();
+        let noise = format!("{}\n", json!({"type":"diagnostic","content":"private".repeat(60000)}));
+        std::fs::write(&file, initial + &noise + "{\"type\":\"custom-title\",\"customTitle\":\"Old park\"}\n").unwrap();
+        let rows = lines(&meta_command(file.to_str().unwrap(), size(&file), true, 0));
+        let mut meta = new_meta();
+        let mut reader = TranscriptReader::new(0);
+        for row in rows {
+            if let Some(e) = reader.line(&row).and_then(|r| r.entry) { normalize(&e, &mut meta, false); }
+        }
+        assert_eq!(meta.claude_title.unwrap().display().as_deref(), Some("San Diego weather?"));
+    }
+
 }

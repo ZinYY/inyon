@@ -73,6 +73,8 @@ pub struct TranscriptMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_title: Option<super::titles::TitleState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -204,6 +206,7 @@ pub fn new_meta() -> TranscriptMeta {
     TranscriptMeta {
         title: None,
         custom_title: None,
+        claude_title: None,
         mode: None,
         model: None,
         effort: None,
@@ -535,6 +538,15 @@ pub fn normalize(e: &Value, meta: &mut TranscriptMeta, sidechain: bool) -> Vec<C
     if !e.is_object() {
         return vec![];
     }
+    if meta.claude_title.is_none() {
+        meta.claude_title = Some(super::titles::TitleState {
+            custom: meta.custom_title.clone(), generated: meta.title.clone(), ..Default::default()
+        });
+    }
+    let title = meta.claude_title.as_mut().unwrap();
+    title.apply(e);
+    meta.custom_title = title.custom.clone();
+    meta.title = title.generated.clone().or_else(|| title.cleared.then(|| title.prompt.clone().unwrap_or_default()));
     let e = Some(e);
     let base = Base { uuid: string_of(e.at("uuid")).unwrap_or_else(random_uuid), ts: string_of(e.at("timestamp")).unwrap_or_default() };
     if e.at("cwd").truthy() {
@@ -548,11 +560,9 @@ pub fn normalize(e: &Value, meta: &mut TranscriptMeta, sidechain: bool) -> Vec<C
     }
     match e.at("type").str() {
         Some("ai-title") => {
-            meta.title = string_of(e.at("aiTitle"));
             vec![]
         }
         Some("custom-title") => {
-            meta.custom_title = string_of(e.at("customTitle"));
             vec![]
         }
         Some("permission-mode") => {

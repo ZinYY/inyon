@@ -525,7 +525,8 @@ impl ChatWatcher {
     pub fn recorded_title(&self, session: &str) -> Option<String> {
         let st = self.st.borrow();
         if st.info.session_id.as_deref() != Some(session) { return None; }
-        st.meta.custom_title.clone().filter(|s| !s.is_empty()).or_else(|| st.meta.title.clone().filter(|s| !s.is_empty()))
+        st.meta.claude_title.as_ref().and_then(|t| t.display()).or_else(||
+            st.meta.custom_title.clone().filter(|s| !s.is_empty()).or_else(|| st.meta.title.clone().filter(|s| !s.is_empty())))
     }
 
     pub fn claude_rewind_selection(&self) -> Option<super::branch::Selection> {
@@ -1631,7 +1632,7 @@ impl ChatWatcher {
             let strict = self.online() && agent.is_some_and(|a| matches!(a.kind, AgentKind::Claude | AgentKind::Codex));
             let m = &st.meta;
             let title =
-                m.custom_title.clone().filter(|t| !t.is_empty()).or_else(|| m.title.clone().filter(|t| !t.is_empty())).or_else(|| found.as_ref().map(|f| pane_title(&f.pane)));
+                m.claude_title.as_ref().and_then(|t| t.display()).or_else(|| m.custom_title.clone().filter(|t| !t.is_empty())).or_else(|| m.title.clone().filter(|t| !t.is_empty())).or_else(|| found.as_ref().map(|f| pane_title(&f.pane)));
             let mut stats = m.stats.clone();
             if stats.started_at.is_none() {
                 stats.started_at = agent.and_then(|a| a.started_at).filter(|s| *s != 0).and_then(|s| date::to_iso(s as f64));
