@@ -57,3 +57,44 @@ fn names_are_saved_and_read_back_in_the_ts_format() {
         assert_eq!(crate::js::stringify(&kv::get_value("names").unwrap()), r#"{"h old":{"name":"Plain"},"h s":{"name":"N","was":"W","pending":true},"h s4":{"name":"Four"}}"#);
     });
 }
+
+#[test]
+fn a_rename_is_submitted_once_even_after_restart_until_explicitly_requested_again() {
+    crate::test_support::rt::run(|| async {
+        for kind in [Claude, Codex, AgentKind::Antigravity] {
+            set_session_name("once", "session", "San Diego", Some("Trip"), Some(kind));
+            let request = pending_name("once", Some("session")).unwrap();
+            assert!(claim_pending_name("once", "session", &request));
+            assert!(!claim_pending_name("once", "session", &request));
+            NAMES.with(|n| *n.borrow_mut() = None);
+            let loaded = pending_name("once", Some("session")).unwrap();
+            assert_eq!(loaded.attempted, Some(true));
+            assert!(!claim_pending_name("once", "session", &loaded));
+            set_session_name("once", "session", "San Diego", None, Some(kind));
+            let retry = pending_name("once", Some("session")).unwrap();
+            assert!(claim_pending_name("once", "session", &retry));
+            name_taken("once", "session");
+            assert!(pending_name("once", Some("session")).is_none());
+            assert!(!claim_pending_name("once", "session", &retry));
+            set_session_name("once", "session", "", None, Some(kind));
+            let clear = pending_name("once", Some("session")).unwrap();
+            assert_eq!(clear.name, "Trip");
+            assert!(claim_pending_name("once", "session", &clear));
+            name_taken("once", "session");
+            assert!(last_name("once", "session").is_none());
+        }
+    });
+}
+
+#[test]
+fn a_replaced_request_cannot_claim_a_newer_name() {
+    crate::test_support::rt::run(|| async {
+        set_session_name("replaced", "s", "Old", None, Some(Claude));
+        let old = pending_name("replaced", Some("s")).unwrap();
+        set_session_name("replaced", "s", "San Diego", None, Some(Claude));
+        assert!(!claim_pending_name("replaced", "s", &old));
+        let new = pending_name("replaced", Some("s")).unwrap();
+        assert_eq!(new.attempted, None);
+        assert!(claim_pending_name("replaced", "s", &new));
+    });
+}

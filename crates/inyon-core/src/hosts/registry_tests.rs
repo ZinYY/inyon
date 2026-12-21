@@ -619,6 +619,43 @@ fn antigravity_hooks_require_the_foreground_conversation_not_just_the_pane() {
 }
 
 #[test]
+fn antigravity_native_title_overrides_stale_shell_title_and_acknowledges_rename() {
+    run(|| async {
+        let b = ModeBox::new();
+        b.draw("San Diego itinerary ready.\n────────────────────\n>\n────────────────────\n? for shortcuts    accept-edits · Gemini 4 Hydrogen · high");
+        for title_source in ["record", "status", "foreign"] {
+            let now = now_ms() as f64 / 1000.0;
+            let mut probe = mode_probe(now);
+            probe.home = "/home/test".into();
+            probe.agent_procs.get_mut("%9").unwrap().kind = AgentKind::Antigravity;
+            probe.agy_conversations.insert(7, "current".into());
+            probe.sessions[0].windows[0].panes[0].title = "old-hostname".into();
+            if title_source == "record" {
+                probe.agy_titles.insert("current".into(), "San Diego".into());
+            } else {
+                probe.agy_titles.insert("other".into(), "San Diego".into());
+                probe.agy_status.insert("%9".into(), crate::tmux::tmux::AgyStatusPane {
+                    ts: now,
+                    data: json!({"conversation_id":if title_source == "status" { "current" } else { "other" },
+                        "conversation_title":"San Diego"}),
+                });
+            }
+            crate::hosts::names::set_session_name(MODE_ID, "current", "San Diego", Some("old-hostname"), Some(AgentKind::Antigravity));
+            let request = pending_name(MODE_ID, Some("current")).unwrap();
+            assert!(crate::hosts::names::claim_pending_name(MODE_ID, "current", &request));
+            let pr = Rc::new(RefCell::new(probe));
+            b.rt.borrow_mut().probe = Some(pr.clone());
+            registry().annotate_agents(&b.rt, &pr).await.unwrap();
+            let p = pr.borrow().sessions[0].windows[0].panes[0].clone();
+            assert_eq!(p.agent.as_ref().unwrap().session_id.as_deref(), Some("current"));
+            assert_eq!(p.title, if title_source == "foreign" { "old-hostname" } else { "San Diego" });
+            assert_eq!(pending_name(MODE_ID, Some("current")).is_some(), title_source == "foreign");
+            assert_eq!(p.label.is_some(), title_source == "foreign", "only unconfirmed names use an overlay");
+        }
+    });
+}
+
+#[test]
 fn antigravity_foreign_invocations_do_not_toggle_idle_or_repeat_completion() {
     run(|| async {
         let b = ModeBox::new();

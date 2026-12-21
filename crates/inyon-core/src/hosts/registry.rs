@@ -1721,7 +1721,9 @@ impl Registry {
                 };
             }
             match title.filter(|t| !t.is_empty()) {
-                Some(t) if generic => p.title = t,
+                // This title belongs to the identified conversation, unlike a shell's
+                // stale hostname/custom OSC title. It also acknowledges native /rename.
+                Some(t) => p.title = t,
                 _ if generic => p.title = String::new(),
                 _ => {}
             }
@@ -1783,7 +1785,7 @@ impl Registry {
             if owns_title(Some(proc.kind)) {
                 if bare_title(Some(&p.title)) == want.name {
                     name_taken(&host_id, info.session_id.as_deref().unwrap_or(""));
-                } else if info.state == AgentState::Idle {
+                } else if info.state == AgentState::Idle && want.attempted != Some(true) {
                     self.emit(RegistryEvent::RenameDue { host: host_id.clone(), pane: p.id.clone() });
                 }
             }

@@ -32,7 +32,7 @@ use crate::features::paths::is_task_file;
 use crate::features::setup::PATHS;
 use crate::hosts::host::{shq, tmux_literal, ExecOptions, Host};
 use crate::hosts::http_error::{http, HubError, HubResult};
-use crate::hosts::names::{bare_title, original_title, owns_title, pending_name, set_session_name};
+use crate::hosts::names::{bare_title, claim_pending_name, original_title, owns_title, pending_name, set_session_name};
 use crate::hosts::registry::{registry, width_of, FoundPane, RegistryEvent};
 use crate::js::fmt_number;
 use crate::js::json::Js;
@@ -2885,11 +2885,11 @@ pub async fn rename_tmux_session(host_id: &str, session: &str, raw: &str) -> Hub
 }
 
 /// Types /rename for a name the agent hasn't taken yet, once it's idle with nothing open on screen.
-/// Called after a rename and again by the registry while one waits; tried at most every 20 s.
+/// Waiting screens are checked at most every 20 s; each explicit request is submitted once.
 pub async fn apply_pending_name(host_id: &str, pane_id: &str) -> HubResult<()> {
     let Some(a) = registry().find_pane(host_id, pane_id).and_then(|f| f.pane.agent) else { return Ok(()) };
     let Some(want) = pending_name(host_id, a.session_id.as_deref()) else { return Ok(()) };
-    if !owns_title(Some(a.kind)) || a.state != AgentState::Idle {
+    if !owns_title(Some(a.kind)) || a.state != AgentState::Idle || want.attempted == Some(true) {
         return Ok(());
     }
     let key = format!("{host_id}:{pane_id}");
@@ -2901,6 +2901,14 @@ pub async fn apply_pending_name(host_id: &str, pane_id: &str) -> HubResult<()> {
     let s = current_screen(host_id, pane_id).await?;
     // leave a half-typed message alone (Codex's is set aside and put back); try again later
     if s.prompt.is_some() || s.working || (nonempty(&s.draft) && a.kind != AgentKind::Codex) {
+        return Ok(());
+    }
+    // The capture awaited I/O: a resume, new agent or newer rename may have replaced
+    // this request meanwhile. Do not type into that replacement conversation.
+    let same = registry().pane_agent(host_id, pane_id).is_some_and(|current|
+        current.pid == a.pid && current.kind == a.kind && current.session_id == a.session_id
+            && current.state == AgentState::Idle);
+    if !same || !claim_pending_name(host_id, a.session_id.as_deref().unwrap_or(""), &want) {
         return Ok(());
     }
     let host = registry().host(host_id)?;

@@ -22,6 +22,64 @@ use crate::tmux::tmux::{AgentProc, ProbeResult, TmuxProbe};
 const R100: usize = 100;
 
 #[test]
+fn pending_rename_waits_for_an_empty_screen_then_never_retypes_without_a_new_request() {
+    run(|| async {
+        let draft = Rc::new(RefCell::new("San Diego notes".to_owned()));
+        let shown = draft.clone();
+        let submissions = Rc::new(Cell::new(0));
+        let count = submissions.clone();
+        Fake::install(move |_, cmd, _| {
+            if cmd.contains("send-keys") && cmd.contains("/rename San Diego") { count.set(count.get() + 1); }
+            if cmd.contains("@@CAP") {
+                return ok(&format!("@@CAP %9\nDone.\n{}\n> {}\n{}\n? for shortcuts    accept-edits · Gemini 4 Hydrogen · high\n",
+                    "─".repeat(100), shown.borrow(), "─".repeat(100)));
+            }
+            ok("")
+        });
+        pane("rename-once", json!([{ "id":"%9", "width":100,
+            "agent":{"kind":"antigravity","pid":7,"state":"idle","sessionId":"s"} }]));
+        set_session_name("rename-once", "s", "San Diego", None, Some(AgentKind::Antigravity));
+        apply_pending_name("rename-once", "%9").await.unwrap();
+        assert_eq!(submissions.get(), 0, "never replace a user's draft");
+        assert_eq!(pending_name("rename-once", Some("s")).unwrap().attempted, None);
+        draft.borrow_mut().clear();
+        sleep(20_001).await;
+        apply_pending_name("rename-once", "%9").await.unwrap();
+        assert_eq!(submissions.get(), 1);
+        for _ in 0..3 {
+            sleep(20_001).await;
+            apply_pending_name("rename-once", "%9").await.unwrap();
+        }
+        assert_eq!(submissions.get(), 1, "missing title confirmation must not create an input loop");
+        set_session_name("rename-once", "s", "San Diego", None, Some(AgentKind::Antigravity));
+        apply_pending_name("rename-once", "%9").await.unwrap();
+        assert_eq!(submissions.get(), 2, "an explicit retry is still allowed");
+    });
+}
+
+#[test]
+fn pending_rename_does_not_type_into_a_conversation_replaced_during_capture() {
+    run(|| async {
+        let sent = Rc::new(Cell::new(false));
+        let typed = sent.clone();
+        Fake::install(move |_, cmd, _| {
+            if cmd.contains("send-keys") || cmd.contains("paste-buffer") { typed.set(true); }
+            if cmd.contains("@@CAP") {
+                registry().update_pane("rename-switch", "%9", |p| p.agent.as_mut().unwrap().session_id = Some("new".into()));
+                return ok(&format!("@@CAP %9\nDone.\n{}\n>\n{}\n? for shortcuts    accept-edits · Gemini 4 Hydrogen · high\n", "─".repeat(100), "─".repeat(100)));
+            }
+            ok("")
+        });
+        pane("rename-switch", json!([{ "id":"%9", "width":100,
+            "agent":{"kind":"antigravity","pid":7,"state":"idle","sessionId":"old"} }]));
+        set_session_name("rename-switch", "old", "San Diego", None, Some(AgentKind::Antigravity));
+        apply_pending_name("rename-switch", "%9").await.unwrap();
+        assert!(!sent.get());
+        assert_eq!(pending_name("rename-switch", Some("old")).unwrap().attempted, None);
+    });
+}
+
+#[test]
 fn clearing_observes_the_new_identity_without_waiting_for_the_inventory_queue() {
     run(|| async {
         let reads = Rc::new(Cell::new(0));

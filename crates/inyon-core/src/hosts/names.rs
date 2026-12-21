@@ -28,6 +28,8 @@ pub struct Entry {
     pub pending: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clear: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempted: Option<bool>,
 }
 
 thread_local! {
@@ -44,7 +46,7 @@ fn with<R>(f: impl FnOnce(&mut IndexMap<String, Entry>) -> R) -> R {
                 .into_iter()
                 .filter_map(|(k, v)| match v {
                     // names saved before renames waited for the agent were just the name
-                    Value::String(name) => Some((k, Entry { name, was: None, pending: None, clear: None })),
+                    Value::String(name) => Some((k, Entry { name, was: None, pending: None, clear: None, attempted: None })),
                     v => serde_json::from_value::<Entry>(v).ok().map(|e| (k, e)),
                 })
                 .collect()
@@ -87,6 +89,25 @@ pub fn pending_name(host: &str, session: Option<&str>) -> Option<Entry> {
     with(|n| session.and_then(|s| n.get(&k(host, s)).cloned())).filter(|e| e.pending == Some(true))
 }
 
+/// Reserve one keyboard submission per explicit rename. Persist before typing: a lost
+/// acknowledgement or a hub restart must not keep injecting /rename into the conversation.
+/// A fresh rename request resets this reservation; busy screens do not claim it.
+pub fn claim_pending_name(host: &str, session: &str, expected: &Entry) -> bool {
+    with(|n| {
+        let key = k(host, session);
+        let Some(entry) = n.get_mut(&key) else { return false };
+        if &*entry != expected || entry.pending != Some(true) || entry.attempted == Some(true) {
+            return false;
+        }
+        entry.attempted = Some(true);
+        if kv::set("names", n).is_err() {
+            n.insert(key, expected.clone());
+            return false;
+        }
+        true
+    })
+}
+
 /// Names a session. For an agent with its own title the name waits until the agent has it; an
 /// empty name goes back to the title the agent had made up (`was`), and is then forgotten.
 pub fn set_session_name(host: &str, session: &str, name: &str, was: Option<&str>, kind: Option<AgentKind>) {
@@ -95,14 +116,14 @@ pub fn set_session_name(host: &str, session: &str, name: &str, was: Option<&str>
         let before = n.get(&key).and_then(|e| e.was.clone()).or_else(|| was.map(str::to_owned));
         if owns_title(kind) {
             if !name.is_empty() {
-                n.insert(key, Entry { name: name.into(), was: before, pending: Some(true), clear: None });
+                n.insert(key, Entry { name: name.into(), was: before, pending: Some(true), clear: None, attempted: None });
             } else if let Some(before) = before {
-                n.insert(key, Entry { name: before.clone(), was: Some(before), pending: Some(true), clear: Some(true) });
+                n.insert(key, Entry { name: before.clone(), was: Some(before), pending: Some(true), clear: Some(true), attempted: None });
             } else {
                 n.shift_remove(&key);
             }
         } else if !name.is_empty() {
-            n.insert(key, Entry { name: name.into(), was: before, pending: None, clear: None });
+            n.insert(key, Entry { name: name.into(), was: before, pending: None, clear: None, attempted: None });
         } else {
             n.shift_remove(&key);
         }
@@ -121,7 +142,7 @@ pub fn name_taken(host: &str, session: &str) {
         if e.clear == Some(true) {
             n.shift_remove(&key);
         } else {
-            n.insert(key, Entry { name: e.name, was: e.was, pending: None, clear: None });
+            n.insert(key, Entry { name: e.name, was: e.was, pending: None, clear: None, attempted: None });
         }
         save(n);
     })
