@@ -153,13 +153,16 @@ def read_batch(file, digest, database):
                 continue
             record = {key: value for key, value in record.items() if key in CHAT_FIELDS}
             steps[idx] = record
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             continue
     # Only the last version of each step crosses the network, with timing looked up once.
     records = [json.loads(decorate(json.dumps(record, ensure_ascii=False), database))
                for record in steps.values()]
+    offset = file.tell()
+    if prefix_hash(file, offset).digest() != digest.digest():
+        raise ValueError("transcript changed during batch")
     stat = os.fstat(file.fileno())
-    return records, {"offset": file.tell(), "sha256": digest.hexdigest(),
+    return records, {"offset": offset, "sha256": digest.hexdigest(),
                      "dev": stat.st_dev, "ino": stat.st_ino}
 
 
@@ -196,16 +199,16 @@ def framed(path, cursor=None):
                 file = None
                 cursor = None
                 continue
-            if not first and current.st_mtime_ns != observed.st_mtime_ns and current.st_size > offset:
-                # Also reject an in-place rewrite that grew past the old boundary. Hashing
-                # cached local bytes avoids retransmitting or reparsing the old JSON records.
-                if prefix_hash(file, offset).digest() != digest.digest():
+            if first or current.st_size > offset:
+                try:
+                    # Validate the full committed prefix after reading and timing enrichment,
+                    # before emitting anything. A concurrent rewrite never becomes visible.
+                    records, checkpoint = read_batch(file, digest, database)
+                except (ValueError, OSError):
                     file.close()
                     file = None
                     cursor = None
                     continue
-            if first or current.st_size > offset:
-                records, checkpoint = read_batch(file, digest, database)
                 for record in records:
                     emit(record)
                 if first or checkpoint["offset"] != offset:

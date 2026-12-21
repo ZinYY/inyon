@@ -217,6 +217,21 @@ class FramedTest(unittest.TestCase):
         proc.stdin.close()
         self.assertEqual(proc.wait(timeout=3), 0)
 
+    def test_concurrent_rewrite_is_discarded_before_any_batch_is_published(self):
+        self.append(self.record(0, 'Old San Diego trip'))
+        file, digest, _ = open_checkpoint(self.path, None)
+        try:
+            def rewrite(line, database):
+                self.path.write_text(json.dumps(self.record(0, 'New Coronado trip')) + '\n')
+                return line
+            with patch('antigravity_timing.decorate', side_effect=rewrite):
+                with self.assertRaisesRegex(ValueError, 'changed|short'):
+                    read_batch(file, digest, self.database)
+        finally:
+            file.close()
+        records, _, _ = self.batch()
+        self.assertEqual(records[0]['content'], 'New Coronado trip')
+
     def test_fresh_stream_accepts_checkpoint_without_replaying_history(self):
         for i in range(300):
             self.append(self.record(i, 'San Diego ' * 100))
