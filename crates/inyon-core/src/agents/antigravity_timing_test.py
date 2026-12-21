@@ -3,10 +3,14 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import subprocess
+import sys
+import threading
+import queue
 import unittest
 from unittest.mock import patch
 
-from antigravity_timing import decorate
+from antigravity_timing import decorate, open_checkpoint, read_batch
 
 
 def varint(value):
@@ -97,6 +101,133 @@ class TimingTest(unittest.TestCase):
                 self.assertEqual(decorate(malformed, self.path), malformed)
         finally:
             conn.close()
+
+
+class FramedTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'brain' / 'test' / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+        self.path.parent.mkdir(parents=True)
+        self.path.write_bytes(b'')
+        self.database = Path(self.tmp.name) / 'missing.db'
+
+    def record(self, idx, text='San Diego waterfront'):
+        return dict(step_index=idx, type='USER_INPUT', content=text, created_at='2026-12-21T12:00:00Z')
+
+    def append(self, record):
+        with self.path.open('ab') as f:
+            f.write((json.dumps(record) + '\n').encode())
+
+    def batch(self, cursor=None):
+        file, digest, resumed = open_checkpoint(self.path, cursor)
+        try:
+            records, checkpoint = read_batch(file, digest, self.database)
+            return records, checkpoint, resumed
+        finally:
+            file.close()
+
+    def test_resume_sends_no_old_records_and_only_final_step_versions(self):
+        self.append(self.record(0))
+        self.append(self.record(1, 'Draft'))
+        self.append(self.record(1, 'Final Balboa Park recommendation'))
+        records, cursor, resumed = self.batch()
+        self.assertFalse(resumed)
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[-1]['content'], 'Final Balboa Park recommendation')
+        records, same, resumed = self.batch(cursor)
+        self.assertTrue(resumed)
+        self.assertEqual(records, [])
+        self.assertEqual(cursor, same)
+        self.append(self.record(2))
+        records, _, resumed = self.batch(cursor)
+        self.assertTrue(resumed)
+        self.assertEqual([r['step_index'] for r in records], [2])
+
+    def test_partial_unicode_line_is_not_committed_until_complete(self):
+        self.append(self.record(0))
+        _, cursor, _ = self.batch()
+        raw = (json.dumps(self.record(1, 'San Diego ☀'), ensure_ascii=False) + '\n').encode()
+        with self.path.open('ab') as f:
+            f.write(raw[:-3])
+        records, partial, _ = self.batch(cursor)
+        self.assertEqual(records, [])
+        self.assertEqual(cursor, partial)
+        with self.path.open('ab') as f:
+            f.write(raw[-3:])
+        records, _, resumed = self.batch(partial)
+        self.assertTrue(resumed)
+        self.assertEqual(records[0]['content'], 'San Diego ☀')
+
+    def test_rewrites_and_invalid_checkpoints_require_a_reset(self):
+        self.append(self.record(0))
+        original = self.path.read_bytes()
+        _, cursor, _ = self.batch()
+        for replacement in [b'', original.replace(b'waterfront', b'water-front'), original.replace(b'waterfront', b'waterfalls')]:
+            self.path.write_bytes(replacement)
+            _, _, resumed = self.batch(cursor)
+            self.assertFalse(resumed)
+        self.path.write_bytes(original)
+        for bad in [dict(cursor, offset=-1), dict(cursor, offset=True), dict(cursor, offset=3), dict(cursor, sha256='bad'), dict(cursor, ino=-1)]:
+            self.assertFalse(self.batch(bad)[2])
+        replacement = self.path.with_suffix('.replacement')
+        replacement.write_bytes(original)
+        replacement.replace(self.path)
+        self.assertFalse(self.batch(cursor)[2])
+
+    def start(self, cursor=None):
+        command = [sys.executable, '-u', str(Path(__file__).with_name('antigravity_timing.py')), str(self.path), '--framed', json.dumps(cursor)]
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        def cleanup():
+            if proc.poll() is None:
+                proc.stdin.close()
+                try: proc.wait(timeout=3)
+                except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+            proc.stdout.close(); proc.stderr.close()
+        self.addCleanup(cleanup)
+        messages = queue.Queue()
+        def read():
+            for line in proc.stdout:
+                messages.put(json.loads(line))
+        threading.Thread(target=read, daemon=True).start()
+        return proc, messages
+
+    def ready(self, messages):
+        result = []
+        while True:
+            record = messages.get(timeout=5)
+            result.append(record)
+            if record.get('inyon_agy') == 'ready':
+                return result
+
+    def test_live_stream_commits_complete_batches_replaces_files_and_stops_on_disconnect(self):
+        self.append(self.record(0))
+        proc, messages = self.start()
+        first = self.ready(messages)
+        self.assertEqual(first[0], {'inyon_agy':'reset'})
+        self.assertEqual(first[-1]['cursor']['offset'], self.path.stat().st_size)
+        self.append(self.record(1, 'Visit Coronado'))
+        delta = self.ready(messages)
+        self.assertEqual([r['step_index'] for r in delta if 'step_index' in r], [1])
+        # An in-place rewrite may grow beyond the old offset: still replace, never append.
+        self.path.write_text(json.dumps(self.record(0, 'Replacement ' * 100)) + '\n')
+        replaced = self.ready(messages)
+        self.assertEqual(replaced[0], {'inyon_agy':'reset'})
+        self.assertEqual([r['step_index'] for r in replaced if 'step_index' in r], [0])
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=3), 0)
+
+    def test_fresh_stream_accepts_checkpoint_without_replaying_history(self):
+        for i in range(300):
+            self.append(self.record(i, 'San Diego ' * 100))
+        _, cursor, _ = self.batch()
+        proc, messages = self.start(cursor)
+        frames = self.ready(messages)
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0], {'inyon_agy':'begin'})
+        self.assertEqual(frames[-1]['cursor'], cursor)
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=3), 0)
 
 
 if __name__ == '__main__':

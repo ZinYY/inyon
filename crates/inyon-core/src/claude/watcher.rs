@@ -25,7 +25,7 @@ use super::driving::{is_driving, start_driving};
 use super::screen_reply::{carry_on, codex_reply, continued_screen_reply, reads_reply, unrecorded};
 use super::transcript::{load_meta, new_meta, normalize, save_meta, with_seq, TranscriptMeta};
 use super::transcript_tail::{codex_meta_command, meta_command, parse_size, range_command, size_command, tail_command, TranscriptReader};
-use crate::agents::antigravity::{agy_tail_command, AntigravityDoc};
+use crate::agents::antigravity::{agy_tail_command, agy_stream_command, AntigravityDoc};
 use crate::agents::codex::{codex_history, normalize_codex};
 use crate::agents::codex_live::{codex_live_command, codex_thread_id, CodexLiveState};
 use crate::agents::copilot::normalize_copilot;
@@ -102,7 +102,8 @@ pub struct Parked {
     at: u64,
     transcript: String,
     proc: Option<String>,
-    reader: TranscriptReader,
+    reader: Option<TranscriptReader>,
+    agy: Option<AgyRead>,
     seq: i64,
     codex: bool,
     agent: Option<AgentKind>,
@@ -111,6 +112,14 @@ pub struct Parked {
     info: ChatInfo,
     older: Option<u64>,
     branch_signature: Option<String>,
+}
+
+/// The validated AGY document and byte boundary survive a short close/reconnect in memory.
+/// Raw history is not rewritten to disk on every delta; disk keeps only the visible tail.
+#[derive(Clone)]
+struct AgyRead {
+    doc: Rc<RefCell<AntigravityDoc>>,
+    cursor: Value,
 }
 
 /// Someone watching a chat (a phone, a browser tab).
@@ -188,6 +197,7 @@ struct State {
     proc: Option<String>,
     /// how far into the transcript file it has read, so a dropped tail can carry on from there
     reader: Option<TranscriptReader>,
+    agy: Option<AgyRead>,
     seq: i64,
     /// file offset of the line the first held message came from; 0 when nothing is before it
     older_from: Option<u64>,
@@ -346,6 +356,7 @@ impl ChatWatcher {
                 transcript: None,
                 proc: None,
                 reader: None,
+                agy: None,
                 seq: 0,
                 older_from: None,
                 line_at: HashMap::new(),
@@ -561,7 +572,8 @@ impl ChatWatcher {
                         at: cached.saved_at,
                         transcript,
                         proc: cached.proc.clone(),
-                        reader: TranscriptReader::new(at.offset),
+                        reader: Some(TranscriptReader::new(at.offset)),
+                        agy: None,
                         seq: at.seq,
                         codex: at.codex,
                         agent: at.agent,
@@ -573,6 +585,21 @@ impl ChatWatcher {
                     });
                 }
             }
+        }
+        let agy_preview = agent.as_ref().is_some_and(|a| a.kind == AgentKind::Antigravity
+            && a.session_id.is_some() && a.session_id == cached.session_id
+            && a.transcript_path.is_some() && a.transcript_path == cached.transcript);
+        if agy_preview && !cached.items.is_empty() {
+            let mut st = self.st.borrow_mut();
+            st.items = cached.items;
+            st.proc = cached.proc;
+            st.transcript = cached.transcript;
+            st.info = cached.info;
+            st.agent = Some(AgentKind::Antigravity);
+            st.ready = true;
+            st.tail_lost = true;
+            st.behind = Some(reset_msg(&self.key, &st));
+            return;
         }
         if registry().get(&self.host_id).is_none() || self.online() || !self.on_remote_host() {
             return;
@@ -598,7 +625,8 @@ impl ChatWatcher {
         let mut st = self.st.borrow_mut();
         st.transcript = Some(p.transcript);
         st.proc = p.proc;
-        st.reader = Some(p.reader);
+        st.reader = p.reader;
+        st.agy = p.agy;
         st.seq = p.seq;
         st.codex = p.codex;
         st.agent = p.agent;
@@ -618,12 +646,14 @@ impl ChatWatcher {
         if !st.ready {
             return None;
         }
-        let (Some(reader), Some(transcript)) = (st.reader.clone(), st.transcript.clone()) else { return None };
+        let transcript = st.transcript.clone()?;
+        if st.reader.is_none() && st.agy.is_none() { return None; }
         Some(Parked {
             at: now_ms(),
             transcript,
             proc: st.proc.clone(),
-            reader,
+            reader: st.reader.clone(),
+            agy: st.agy.clone(),
             seq: st.seq,
             codex: st.codex,
             agent: st.agent,
@@ -666,7 +696,7 @@ impl ChatWatcher {
         }
         let chat = {
             let st = self.st.borrow();
-            if !st.ready || st.items.is_empty() {
+            if !st.ready || st.items.is_empty() || st.behind.is_some() {
                 return;
             }
             // the read position is saved only with the summary and messages read up to it
@@ -1140,7 +1170,7 @@ impl ChatWatcher {
         let find = |st: &State| st.items.iter().position(|i| i.seq() >= before);
         let idx = find(&self.st.borrow());
         let idx = if idx == Some(0) && self.older_in_file() {
-            if self.st.borrow().older_from.is_some() {
+            if self.st.borrow().older_from.is_some() || self.st.borrow().agy.is_some() {
                 self.load_older().await;
             } else {
                 self.load_history().await;
@@ -1266,6 +1296,18 @@ impl ChatWatcher {
     }
 
     async fn load_older_now(&self) {
+        let agy = self.st.borrow().agy.clone();
+        if let Some(agy) = agy {
+            let all = agy.doc.borrow().items(&mut new_meta());
+            let mut st = self.st.borrow_mut();
+            let before = st.items.first().map_or(0, ChatItem::seq);
+            let end = all.partition_point(|it| it.seq() < before);
+            let mut items = all[end.saturating_sub(PAGE)..end].to_vec();
+            items.append(&mut st.items);
+            st.items = items;
+            return;
+        }
+
         let (path, first, mut end) = {
             let st = self.st.borrow();
             let Some(path) = st.transcript.clone() else { return };
@@ -1544,6 +1586,7 @@ impl ChatWatcher {
             st.generation += 1;
             st.transcript = None;
             st.reader = None;
+            st.agy = None;
             st.claude_branch = None;
             st.branch_signature = None;
             st.claude_rewind = None;
@@ -1689,7 +1732,78 @@ impl ChatWatcher {
         }
     }
 
-    /// Formats rewritten per step (Gemini's session file, Antigravity's transcript): rebuild on change.
+    /// AGY's framed stream never publishes an incomplete replay. Keep the last visible
+    /// snapshot while validating/rebuilding, and park the document for incremental reopen.
+    fn follow_agy(&self, path: &str, gen: u64) {
+        let Ok(host) = self.host() else { return };
+        let prior = self.st.borrow().agy.clone();
+        let command = agy_stream_command(path, prior.as_ref().map(|a| &a.cursor));
+        struct Batch {
+            doc: Rc<RefCell<AntigravityDoc>>,
+            records: Vec<Value>,
+            first: bool,
+            reset: bool,
+        }
+        let batch = Rc::new(RefCell::new(Batch {
+            doc: prior.map(|a| a.doc).unwrap_or_default(), records: vec![], first: true, reset: false,
+        }));
+        let me = self.me.clone();
+        let stream = host.stream(&command, move |line| {
+            let Some(w) = me.upgrade() else { return };
+            if w.stale(gen) { return; }
+            let Some(rec) = json::parse(&line) else { return };
+            match rec.get("inyon_agy").and_then(Value::as_str) {
+                Some("reset") => {
+                    let mut b = batch.borrow_mut();
+                    b.doc = Rc::default();
+                    b.records.clear();
+                    b.reset = true;
+                    let mut st = w.st.borrow_mut();
+                    st.agy = None;
+                    if st.ready && st.behind.is_none() { st.behind = Some(reset_msg(&w.key, &st)); }
+                }
+                Some("begin") => batch.borrow_mut().records.clear(),
+                Some("ready") => {
+                    let Some(cursor) = rec.get("cursor").filter(|c| c.get("offset").and_then(Value::as_u64).is_some()
+                        && c.get("sha256").and_then(Value::as_str).is_some()) else { return };
+                    let (doc, changed, first) = {
+                        let mut b = batch.borrow_mut();
+                        let changed = b.reset || !b.records.is_empty();
+                        for record in std::mem::take(&mut b.records) { b.doc.borrow_mut().apply(&record); }
+                        let first = std::mem::take(&mut b.first);
+                        b.reset = false;
+                        (b.doc.clone(), changed, first)
+                    };
+                    let needs_snapshot = changed || !w.st.borrow().ready || w.st.borrow().behind.is_some();
+                    w.st.borrow_mut().agy = Some(AgyRead { doc: doc.clone(), cursor: cursor.clone() });
+                    w.st.borrow_mut().retries = 0;
+                    if needs_snapshot {
+                        let mut meta = new_meta();
+                        let items = doc.borrow().items(&mut meta);
+                        {
+                            let mut st = w.st.borrow_mut();
+                            st.meta = meta;
+                            st.behind = None;
+                            st.progress = None;
+                        }
+                        w.publish_snapshot(items);
+                        if first { w.save(); }
+                    } else {
+                        w.st.borrow_mut().goal_unsure = false;
+                        w.publish_info();
+                    }
+                }
+                _ if rec.get("step_index").is_some() => batch.borrow_mut().records.push(rec),
+                _ => {}
+            }
+        }, true);
+        match stream {
+            Ok(stream) => { self.st.borrow_mut().tail = Some(stream); self.watch_tail(gen); }
+            Err(_) => self.retry_follow(gen),
+        }
+    }
+
+    /// Formats rewritten per step (Gemini's session file): rebuild on change.
     fn follow_doc(&self, path: &str, gen: u64, doc: impl Doc + 'static) {
         let Ok(host) = self.host() else { return };
         // a new conversation has no file until the first message; show the empty chat meanwhile
@@ -2050,6 +2164,7 @@ impl ChatWatcher {
             st.ready = false;
             st.behind = None;
             st.reader = None;
+            st.agy = None;
             st.older_from = None;
             st.line_at.clear();
             st.tail_start = false;
@@ -2106,11 +2221,13 @@ impl ChatWatcher {
 
     async fn follow(&self, path: String) {
         let doc = path.starts_with("opencode://") || is_ocdb(Some(&path)) || path.contains("/.gemini/tmp/") || path.contains("/.gemini/antigravity-cli/brain/");
+        let agy = path.contains("/.gemini/antigravity-cli/brain/");
         let proc = proc_of(registry().pane_agent(&self.host_id, &self.pane_id).as_ref());
         // the same file again after a dropped connection: carry on from the byte where it stopped
         let (mut again, gen, full_read) = {
             let mut st = self.st.borrow_mut();
-            let again = !doc && st.transcript.as_deref() == Some(path.as_str()) && st.ready && st.reader.is_some();
+            let again = st.transcript.as_deref() == Some(path.as_str()) && st.ready
+                && (agy || (!doc && st.reader.is_some()));
             if let Some(t) = st.tail.take() {
                 t.kill();
             }
@@ -2146,7 +2263,7 @@ impl ChatWatcher {
             return self.follow_doc(&path, gen, GeminiDoc::new());
         }
         if path.contains("/.gemini/antigravity-cli/brain/") {
-            return self.follow_doc(&path, gen, AntigravityDoc::new());
+            return self.follow_agy(&path, gen);
         }
         let _attempt = FollowAttempt { watcher: self, gen, full_read };
         let t0 = now_ms();
@@ -3260,6 +3377,7 @@ fn reset_msg(key: &str, st: &State) -> ServerMsg {
 }
 
 fn older_in_file(st: &State) -> bool {
+    if st.agy.is_some() { return st.items.first().is_some_and(|i| i.seq() > 0); }
     if st.reader.is_none() || st.transcript.is_none() {
         return false;
     }

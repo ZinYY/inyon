@@ -4,6 +4,10 @@ Only reads a primary-key metadata row for final replies and background tasks. No
 database copies, hooks, or persistent files; the existing tail supplies changes.
 """
 import datetime
+import hashlib
+import math
+import os
+import select
 from contextlib import closing
 import json
 import pathlib
@@ -90,6 +94,134 @@ def decorate(line, database):
     return line
 
 
+# The framed reader commits a complete batch before the Hub changes the visible chat.
+# Checkpoints are memory-only on the Hub; the agent directory is always read-only.
+CHAT_FIELDS = {"step_index", "type", "status", "content", "created_at", "thinking",
+               "tool_calls", "input_tokens", "cache_read_tokens", "source"}
+
+
+def prefix_hash(file, size):
+    file.seek(0)
+    digest = hashlib.sha256()
+    remaining = size
+    while remaining:
+        chunk = file.read(min(remaining, 1024 * 1024))
+        if not chunk:
+            raise ValueError("short checkpoint")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    return digest
+
+
+def open_checkpoint(path, cursor):
+    file = open(path, "rb")
+    stat = os.fstat(file.fileno())
+    resumed = False
+    digest = hashlib.sha256()
+    try:
+        offset = cursor["offset"]
+        if (type(offset) is int and 0 <= offset <= stat.st_size
+                and cursor["dev"] == stat.st_dev and cursor["ino"] == stat.st_ino):
+            digest = prefix_hash(file, offset)
+            aligned = offset == 0 or (file.seek(offset - 1) >= 0 and file.read(1) == b"\n")
+            resumed = aligned and digest.hexdigest() == cursor["sha256"]
+    except (TypeError, KeyError, ValueError, OSError):
+        pass
+    if not resumed:
+        file.seek(0)
+        digest = hashlib.sha256()
+    else:
+        file.seek(offset)
+    return file, digest, resumed
+
+
+def read_batch(file, digest, database):
+    # A fixed boundary prevents an active agent from postponing readiness forever.
+    end = os.fstat(file.fileno()).st_size
+    steps = {}
+    while file.tell() < end:
+        at = file.tell()
+        line = file.readline(end - at)
+        if not line.endswith(b"\n"):
+            file.seek(at)  # An incomplete last line belongs to the next batch.
+            break
+        digest.update(line)
+        try:
+            record = json.loads(line)
+            idx = record.get("step_index") if isinstance(record, dict) else None
+            if isinstance(idx, bool) or not isinstance(idx, (int, float)) or not math.isfinite(idx):
+                continue
+            record = {key: value for key, value in record.items() if key in CHAT_FIELDS}
+            steps[idx] = record
+        except (ValueError, TypeError):
+            continue
+    # Only the last version of each step crosses the network, with timing looked up once.
+    records = [json.loads(decorate(json.dumps(record, ensure_ascii=False), database))
+               for record in steps.values()]
+    stat = os.fstat(file.fileno())
+    return records, {"offset": file.tell(), "sha256": digest.hexdigest(),
+                     "dev": stat.st_dev, "ino": stat.st_ino}
+
+
+def emit(value):
+    sys.stdout.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+def framed(path, cursor=None):
+    transcript = pathlib.Path(path)
+    conversation = transcript.parents[2]
+    database = conversation.parents[1] / "conversations" / (conversation.name + ".db")
+    file = None
+    # A lost SSH connection closes stdin, even when an idle transcript prints nothing.
+    try:
+        while True:
+            if file is None:
+                try:
+                    file, digest, resumed = open_checkpoint(path, cursor)
+                except FileNotFoundError:
+                    if select.select([sys.stdin], [], [], 0.5)[0] and not os.read(sys.stdin.fileno(), 1):
+                        return
+                    continue
+                emit({"inyon_agy": "begin" if resumed else "reset"})
+                first = True
+                observed = os.fstat(file.fileno())
+            try:
+                current = os.stat(path)
+            except FileNotFoundError:
+                current = None
+            offset = file.tell()
+            if current is None or (current.st_dev, current.st_ino) != (observed.st_dev, observed.st_ino) or current.st_size < offset or (
+                    not first and current.st_size == offset and current.st_mtime_ns != observed.st_mtime_ns):
+                file.close()
+                file = None
+                cursor = None
+                continue
+            if not first and current.st_mtime_ns != observed.st_mtime_ns and current.st_size > offset:
+                # Also reject an in-place rewrite that grew past the old boundary. Hashing
+                # cached local bytes avoids retransmitting or reparsing the old JSON records.
+                if prefix_hash(file, offset).digest() != digest.digest():
+                    file.close()
+                    file = None
+                    cursor = None
+                    continue
+            if first or current.st_size > offset:
+                records, checkpoint = read_batch(file, digest, database)
+                for record in records:
+                    emit(record)
+                if first or checkpoint["offset"] != offset:
+                    emit({"inyon_agy": "ready", "cursor": checkpoint})
+                    sys.stdout.flush()
+                first = False
+                observed = current
+            if select.select([sys.stdin], [], [], 0.5)[0] and not os.read(sys.stdin.fileno(), 1):
+                return
+    except BrokenPipeError:
+        pass
+    finally:
+        if file is not None:
+            file.close()
+
+
 def main(path):
     transcript = pathlib.Path(path)
     conversation = transcript.parents[2]
@@ -115,4 +247,7 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if len(sys.argv) > 2 and sys.argv[2] == "--framed":
+        framed(sys.argv[1], json.loads(sys.argv[3]) if len(sys.argv) > 3 else None)
+    else:
+        main(sys.argv[1])

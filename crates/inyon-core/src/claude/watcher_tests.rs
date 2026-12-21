@@ -37,6 +37,155 @@ impl Phone {
     }
 }
 
+fn agy_test_reader(id: &str) -> (Rc<ChatWatcher>, Rc<Fake>, Rc<Phone>) {
+    let fake = Fake::install(|_, _, _| ok(""));
+    machine(id, "ssh", json!([{ "id":"%9", "agent": {
+        "kind":"antigravity", "pid":7, "state":"idle", "sessionId":"trip",
+        "transcriptPath":"/home/test/.gemini/antigravity-cli/brain/trip/.system_generated/logs/transcript_full.jsonl"
+    }}])).borrow_mut().hold_polls();
+    let w = watchers().get(id, "%9");
+    let phone = Rc::new(Phone::default());
+    w.subscribe(phone.clone());
+    (w, fake, phone)
+}
+
+fn agy_test_stream(fake: &Fake) -> crate::test_support::fake::OpenStream {
+    fake.streams.borrow().iter().rev().find(|s| s.cmd.contains("--framed")).unwrap().clone()
+}
+
+fn agy_test_line(stream: &crate::test_support::fake::OpenStream, index: usize, content: &str) {
+    stream.line(&json!({"step_index": index, "type":"USER_INPUT", "content":content, "created_at":"2026-12-21T12:00:00Z"}).to_string());
+}
+
+fn agy_test_ready(stream: &crate::test_support::fake::OpenStream, offset: u64) {
+    stream.line(&json!({"inyon_agy":"ready", "cursor":{"offset":offset,"sha256":"test-checkpoint","dev":1,"ino":2}}).to_string());
+}
+
+fn reset_texts(phone: &Phone) -> Vec<String> {
+    phone.got.borrow().iter().filter_map(|m| match m {
+        ServerMsg::ChatReset { items, .. } => Some(serde_json::to_string(items).unwrap()), _ => None,
+    }).collect()
+}
+
+#[test]
+fn agy_initial_history_is_atomic_and_cached_preview_never_replays_old_fragments() {
+    run(|| async {
+        let (w, fake, phone) = agy_test_reader("agy-atomic");
+        wait(20).await;
+        let stream = agy_test_stream(&fake);
+        stream.line(r#"{"inyon_agy":"reset"}"#);
+        agy_test_line(&stream, 0, "Older San Diego plan");
+        wait(3000).await;
+        assert!(reset_texts(&phone).is_empty(), "no partial history, even after the former empty timer");
+        agy_test_line(&stream, 1, "Latest Coronado plan");
+        agy_test_ready(&stream, 500);
+        assert_eq!(reset_texts(&phone).len(), 1);
+        assert!(reset_texts(&phone)[0].contains("Latest Coronado plan"));
+        assert!(load_chat("agy-atomic:%9").is_some(), "first complete snapshot is saved immediately");
+        watchers().stop("agy-atomic:%9");
+        watchers().clear_parked();
+        let fresh = watchers().get("agy-atomic", "%9");
+        let reader = Rc::new(Phone::default());
+        fresh.subscribe(reader.clone());
+        wait(20).await;
+        assert!(reset_texts(&reader).last().unwrap().contains("Latest Coronado plan"));
+        let next = agy_test_stream(&fake);
+        next.line(r#"{"inyon_agy":"reset"}"#);
+        agy_test_line(&next, 0, "Older San Diego plan");
+        wait(1200).await;
+        assert!(reset_texts(&reader).iter().all(|s| s.contains("Latest Coronado plan")));
+        agy_test_line(&next, 1, "Latest Coronado plan");
+        agy_test_line(&next, 2, "Newest Balboa Park plan");
+        agy_test_ready(&next, 700);
+        assert!(reset_texts(&reader).last().unwrap().contains("Newest Balboa Park plan"));
+        assert_eq!(fresh.items().len(), 3);
+        assert!(w.st.borrow().stopped);
+        watchers().stop("agy-atomic:%9");
+    });
+}
+
+#[test]
+fn agy_parked_reopen_and_lost_stream_resume_only_committed_records() {
+    run(|| async {
+        let (w, fake, _) = agy_test_reader("agy-resume");
+        wait(20).await;
+        let stream = agy_test_stream(&fake);
+        stream.line(r#"{"inyon_agy":"reset"}"#);
+        agy_test_line(&stream, 0, "San Diego waterfront");
+        agy_test_ready(&stream, 500);
+        watchers().stop("agy-resume:%9");
+        let fresh = watchers().get("agy-resume", "%9");
+        wait(20).await;
+        let resumed = agy_test_stream(&fake);
+        assert!(resumed.cmd.contains(r#""offset":500"#), "carry the verified checkpoint across closing");
+        resumed.line(r#"{"inyon_agy":"begin"}"#);
+        agy_test_ready(&resumed, 500);
+        agy_test_line(&resumed, 1, "Uncommitted La Jolla plan");
+        assert_eq!(fresh.items().len(), 1);
+        resumed.exited.resolve(1);
+        wait(1100).await;
+        let retried = agy_test_stream(&fake);
+        assert!(retried.cmd.contains(r#""offset":500"#));
+        assert_eq!(fresh.st.borrow().agy.as_ref().unwrap().doc.borrow().items(&mut new_meta()).len(), 1);
+        retried.line(r#"{"inyon_agy":"begin"}"#);
+        agy_test_line(&retried, 1, "Final La Jolla plan");
+        agy_test_ready(&retried, 800);
+        assert_eq!(fresh.items().len(), 2);
+        let wire = serde_json::to_string(&fresh.items()).unwrap();
+        assert!(wire.contains("Final La Jolla plan"));
+        assert!(!wire.contains("Uncommitted"));
+        // An old stream cannot overwrite a newer generation or a stopped reader.
+        agy_test_ready(&stream, 999);
+        assert_eq!(fresh.st.borrow().agy.as_ref().unwrap().cursor["offset"], 800);
+        assert!(w.st.borrow().stopped);
+        watchers().stop("agy-resume:%9");
+    });
+}
+
+#[test]
+fn agy_rewrite_keeps_previous_view_until_complete_then_removes_obsolete_steps() {
+    run(|| async {
+        let (w, fake, phone) = agy_test_reader("agy-rewrite");
+        wait(20).await;
+        let stream = agy_test_stream(&fake);
+        stream.line(r#"{"inyon_agy":"reset"}"#);
+        agy_test_line(&stream, 0, "Old trip");
+        agy_test_line(&stream, 1, "Obsolete step");
+        agy_test_ready(&stream, 500);
+        stream.line(r#"{"inyon_agy":"reset"}"#);
+        agy_test_line(&stream, 0, "New San Diego trip");
+        wait(1000).await;
+        assert_eq!(w.items().len(), 2);
+        assert!(reset_texts(&phone).last().unwrap().contains("Obsolete step"));
+        agy_test_ready(&stream, 200);
+        assert_eq!(w.items().len(), 1);
+        assert!(!reset_texts(&phone).last().unwrap().contains("Obsolete step"));
+        watchers().stop("agy-rewrite:%9");
+    });
+}
+
+#[test]
+fn agy_earlier_pages_extend_past_the_memory_window_without_another_remote_read() {
+    run(|| async {
+        let (w, fake, phone) = agy_test_reader("agy-pages");
+        wait(20).await;
+        let stream = agy_test_stream(&fake);
+        stream.line(r#"{"inyon_agy":"reset"}"#);
+        for i in 0..4100 { agy_test_line(&stream, i, &format!("San Diego stop {i}")); }
+        agy_test_ready(&stream, 900000);
+        assert_eq!(w.items().len(), KEEP);
+        assert_eq!(w.items()[0].seq(), 100);
+        let streams = fake.streams.borrow().len();
+        let sub: Sub = phone.clone();
+        w.more(&sub, 100).await;
+        assert_eq!(w.items()[0].seq(), 0);
+        assert_eq!(fake.streams.borrow().len(), streams);
+        assert!(phone.got.borrow().iter().any(|m| matches!(m,
+            ServerMsg::ChatMore { items, has_more:false, .. } if items.first().is_some_and(|i| i.seq()==0))));
+        watchers().stop("agy-pages:%9");
+    });
+}
+
 const KEY: &str = "draft-test:%9";
 
 #[test]

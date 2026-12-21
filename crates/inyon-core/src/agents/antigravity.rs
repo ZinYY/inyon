@@ -28,6 +28,13 @@ pub fn agy_tail_command(path: &str) -> String {
         shq(include_str!("antigravity_timing.py")), shq(path), shq(path))
 }
 
+/// A complete initial snapshot followed by committed deltas. Stdin ownership lets an
+/// idle remote reader exit immediately when its Hub subscriber disconnects.
+pub fn agy_stream_command(path: &str, cursor: Option<&Value>) -> String {
+    format!("for p in python3 python; do if \"$p\" -c 'import sqlite3' </dev/null >/dev/null 2>&1; then exec \"$p\" -u -c {} {} --framed {}; fi; done; exit 1",
+        shq(include_str!("antigravity_timing.py")), shq(path), shq(&cursor.map(Value::to_string).unwrap_or_else(|| "null".into())))
+}
+
 pub fn agy_transcript(home: &str, id: &str, full: bool) -> String {
     let name = if full { "transcript_full.jsonl" } else { "transcript.jsonl" };
     format!("{home}/.gemini/antigravity-cli/brain/{id}/.system_generated/logs/{name}")
