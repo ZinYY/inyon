@@ -341,20 +341,6 @@ mod with_sh {
         assert_eq!(meta.tasks["b1"].status, inyon_protocol::TaskStatus::Stopped);
         assert_eq!(meta.tasks["b2"].summary.as_deref(), Some("build done"));
     }
-}
-
-/// a line cut short by a dropped stream is read again, not skipped
-#[test]
-fn a_line_cut_short_by_a_dropped_stream_is_read_again_not_skipped() {
-    let user = |text: &str| crate::js::stringify(&json!({ "type": "user", "uuid": "u1", "message": { "role": "user", "content": [{ "type": "text", "text": text }] } })) + "\n";
-    let full = user("whole");
-    let mut r = TranscriptReader::new(0);
-    let before = user("before");
-    r.line(&before[..before.len() - 1]);
-    let at = r.offset;
-    assert_eq!(r.line(&full[..20]).and_then(|x| x.entry), None);
-    assert_eq!(r.offset, at);
-    assert_eq!(utf8_length("é🙂"), 6);
     #[test]
     fn clear_child_prefix_keeps_naming_provenance_when_only_latest_history_is_opened() {
         let d = dir();
@@ -374,5 +360,20 @@ fn a_line_cut_short_by_a_dropped_stream_is_read_again_not_skipped() {
         }
         assert_eq!(meta.claude_title.unwrap().display().as_deref(), Some("San Diego weather?"));
     }
+
+}
+
+/// a line cut short by a dropped stream is read again, not skipped
+#[test]
+fn a_line_cut_short_by_a_dropped_stream_is_read_again_not_skipped() {
+    let user = |text: &str| crate::js::stringify(&json!({ "type": "user", "uuid": "u1", "message": { "role": "user", "content": [{ "type": "text", "text": text }] } })) + "\n";
+    let full = user("whole");
+    let mut r = TranscriptReader::new(0);
+    let before = user("before");
+    r.line(&before[..before.len() - 1]);
+    let at = r.offset;
+    assert_eq!(r.line(&full[..20]).and_then(|x| x.entry), None);
+    assert_eq!(r.offset, at);
+    assert_eq!(utf8_length("é🙂"), 6);
 
 }
