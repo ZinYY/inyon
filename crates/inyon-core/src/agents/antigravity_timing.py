@@ -1,7 +1,7 @@
 """Decorate completed agy log records with native step completion timestamps.
 
-Only reads a primary-key metadata row for final replies and background tasks. No polling,
-database copies, hooks, or persistent files; the existing tail supplies changes.
+Reads native metadata without database copies, hooks, or persistent files.
+The framed reader also follows committed branch identities when rewind changes only SQLite.
 """
 import datetime
 import hashlib
@@ -15,6 +15,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 
 
 def fields(data):
@@ -197,6 +198,71 @@ def read_batch(file, digest, database):
                      "dev": stat.st_dev, "ino": stat.st_ino}
 
 
+def native_signature(database):
+    result = []
+    for path in (database, pathlib.Path(str(database) + "-wal")):
+        try:
+            st = path.stat()
+            result.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+        except FileNotFoundError:
+            result.append(None)
+    return tuple(result) if result[0] else None
+
+
+def native_created(prefix):
+    for key, wire, value in fields(prefix):
+        if key == 1 and wire == 2:
+            return int(timestamp(value))
+    raise ValueError("missing native creation time")
+
+
+def native_snapshot(database, previous):
+    """Read only changed tail identities; rebuild the small index on rewind.
+
+    Common updates query the last primary-key row and the previous tail anchor.
+    Only a first read or a replaced anchor scans all step identities (not payloads).
+    """
+    before = native_signature(database)
+    if before is None:
+        return None
+    wal = pathlib.Path(str(database) + "-wal")
+    uri = database.as_uri() + ("?mode=ro" if wal.exists() else "?mode=ro&immutable=1")
+    with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as conn:
+        conn.execute("BEGIN")
+        last = conn.execute("SELECT idx FROM steps ORDER BY idx DESC LIMIT 1").fetchone()
+        end = last[0] if last else -1
+        old_end = max(previous, default=-1) if previous is not None else -1
+        def created(row):
+            idx, prefix = row
+            try:
+                return native_created(prefix)
+            except (ValueError, IndexError, TypeError):
+                # Older encoders may place the timestamp after other fields.
+                full = conn.execute("SELECT metadata FROM steps WHERE idx=?", (idx,)).fetchone()
+                return native_created(full[0])
+        anchor = conn.execute("SELECT idx, substr(metadata,1,32) FROM steps WHERE idx=?", (old_end,)).fetchone() if old_end >= 0 else None
+        reset = previous is None or end < old_end or (old_end >= 0 and (anchor is None or created(anchor) != previous[old_end]))
+        result = {} if reset else (previous if end == old_end else previous.copy())
+        query = "SELECT idx, substr(metadata,1,32) FROM steps" + ("" if reset else " WHERE idx > ?")
+        for row in conn.execute(query, () if reset else (old_end,)):
+            result[row[0]] = created(row)
+    if before != native_signature(database):
+        return None  # Never publish a torn immutable read or a WAL transition.
+    return result, before
+
+
+def native_update(previous, current):
+    if previous is current:
+        return None
+    replace = previous is None
+    changed = [[idx, stamp] for idx, stamp in current.items()
+               if replace or previous.get(idx) != stamp]
+    maximum = max(current, default=-1)
+    if not replace and not changed and maximum == max(previous, default=-1):
+        return None
+    return {"inyon_agy": "native", "replace": replace, "max": maximum, "steps": changed}
+
+
 def emit(value):
     sys.stdout.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n")
 
@@ -206,6 +272,9 @@ def framed(path, cursor=None):
     conversation = transcript.parents[2]
     database = conversation.parents[1] / "conversations" / (conversation.name + ".db")
     file = None
+    checkpoint = None
+    native_view, native_sig = None, None
+    native_retry = 0
     # A lost SSH connection closes stdin, even when an idle transcript prints nothing.
     try:
         while True:
@@ -218,6 +287,7 @@ def framed(path, cursor=None):
                     continue
                 emit({"inyon_agy": "begin" if resumed else "reset"})
                 first = True
+                native_view, native_sig = None, None
                 observed = os.fstat(file.fileno())
             try:
                 current = os.stat(path)
@@ -230,6 +300,7 @@ def framed(path, cursor=None):
                 file = None
                 cursor = None
                 continue
+            records, changed = [], False
             if first or current.st_size > offset:
                 try:
                     # Validate the full committed prefix after reading and timing enrichment,
@@ -240,13 +311,29 @@ def framed(path, cursor=None):
                     file = None
                     cursor = None
                     continue
-                for record in records:
-                    emit(record)
-                if first or checkpoint["offset"] != offset:
-                    emit({"inyon_agy": "ready", "cursor": checkpoint})
-                    sys.stdout.flush()
+                changed = first or checkpoint["offset"] != offset
                 first = False
                 observed = current
+            # Rewind can change SQLite while leaving the append-only log untouched.
+            # Idle conversations perform only stat calls; no repeated SQLite scans.
+            native = None
+            try:
+                signature = native_signature(database)
+                if signature is not None and signature != native_sig and time.monotonic() >= native_retry:
+                    snapshot = native_snapshot(database, native_view)
+                    if snapshot is not None:
+                        current_view, native_sig = snapshot
+                        native = native_update(native_view, current_view)
+                        native_view = current_view
+            except (ValueError, IndexError, TypeError, OSError, sqlite3.Error, OverflowError):
+                native_retry = time.monotonic() + 2  # Do not spin on locked/incompatible databases.
+            for record in records:
+                emit(record)
+            if native is not None:
+                emit(native)
+            if checkpoint is not None and (changed or native is not None):
+                emit({"inyon_agy": "ready", "cursor": checkpoint})
+                sys.stdout.flush()
             if select.select([sys.stdin], [], [], 0.5)[0] and not os.read(sys.stdin.fileno(), 1):
                 return
     except BrokenPipeError:

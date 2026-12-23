@@ -152,6 +152,7 @@ const GOAL_DONE: &str = "<!-- GOAL_COMPLETE -->";
 pub struct AntigravityDoc {
     steps: BTreeMap<StepIndex, Value>,
     rewind_fences: BTreeMap<StepIndex, f64>,
+    native_steps: Option<BTreeMap<StepIndex, i64>>,
 }
 
 /// A `step_index` as the TS's `Map<number, …>` keys it: any number, 3.5 apart from 3, -0 the same
@@ -189,6 +190,24 @@ impl AntigravityDoc {
     }
 
     pub fn apply(&mut self, rec: &Value) {
+        if rec.get("inyon_agy").and_then(Value::as_str) == Some("native") {
+            let Some(replace) = rec.get("replace").and_then(Value::as_bool) else { return };
+            let Some(max) = rec.get("max").and_then(Value::as_i64).filter(|n| *n >= -1) else { return };
+            let Some(rows) = rec.get("steps").and_then(Value::as_array) else { return };
+            let rows: Option<Vec<_>> = rows.iter().map(|r| {
+                let pair = r.as_array().filter(|r| r.len() == 2)?;
+                let idx = pair[0].as_i64().filter(|i| *i >= 0 && *i <= max)?;
+                let stamp = pair[1].as_i64().filter(|i| *i > 0)?;
+                Some((StepIndex(idx as f64), stamp))
+            }).collect();
+            let Some(rows) = rows else { return };
+            if replace { self.native_steps = Some(BTreeMap::new()); }
+            if let Some(steps) = self.native_steps.as_mut() {
+                steps.retain(|i, _| *i <= StepIndex(max as f64));
+                steps.extend(rows);
+            }
+            return;
+        }
         if let Some(i) = Some(rec).at("step_index").num().filter(|i| i.is_finite()) {
             let index = StepIndex(i);
             let created = rec.get("created_at").and_then(Value::as_str).map(date::parse).filter(|t| t.is_finite());
@@ -223,6 +242,12 @@ impl AntigravityDoc {
         let mut timers: HashMap<String, Option<String>> = HashMap::new();
         let mut turn_started = None;
         for (idx, step) in &self.steps {
+            if let Some(native) = &self.native_steps {
+                let created = step.get("created_at").and_then(Value::as_str).map(date::parse).filter(|t| t.is_finite());
+                if !native.get(idx).is_some_and(|stamp| created.is_some_and(|t| (t / 1000.0).floor() as i64 == *stamp)) {
+                    continue;
+                }
+            }
             let s = Some(step);
             let content = s.at("content").str().unwrap_or("");
             let base = Base::new(format!("s{idx}"), string_of(s.at("created_at")).unwrap_or_default());

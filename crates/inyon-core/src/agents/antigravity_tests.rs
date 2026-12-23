@@ -546,3 +546,36 @@ fn repeated_rewind_markers_do_not_remove_the_new_branch() {
     doc.apply(&marker);
     assert_eq!(doc.items(&mut new_meta()).len(), 2);
 }
+
+#[test]
+fn native_rewind_without_new_log_hides_abandoned_tail_and_restores_only_matching_steps() {
+    let mut doc = AntigravityDoc::new();
+    let stamp = (crate::js::date::parse("2026-12-23T12:00:00Z") / 1000.0) as i64;
+    for i in 0..4 {
+        doc.apply(&json!({"step_index":i,"type":"USER_INPUT","created_at":"2026-12-23T12:00:00Z","content":format!("San Diego stop {i}")}));
+    }
+    doc.apply(&json!({"inyon_agy":"native","replace":true,"max":3,"steps":[[0,stamp],[1,stamp],[2,stamp],[3,stamp]]}));
+    assert_eq!(doc.items(&mut new_meta()).len(),4);
+    doc.apply(&json!({"inyon_agy":"native","replace":false,"max":1,"steps":[]}));
+    assert_eq!(doc.items(&mut new_meta()).len(),2);
+    // Native DB grows before its log: old text at the reused index must stay hidden.
+    doc.apply(&json!({"inyon_agy":"native","replace":false,"max":2,"steps":[[2,stamp+60]]}));
+    assert_eq!(doc.items(&mut new_meta()).len(),2);
+    doc.apply(&json!({"step_index":2,"type":"USER_INPUT","created_at":"2026-12-23T12:01:00Z","content":"New Coronado plan"}));
+    assert_eq!(doc.items(&mut new_meta()).len(),3);
+    doc.apply(&json!({"inyon_agy":"native","replace":false,"max":-1,"steps":[]}));
+    assert!(doc.items(&mut new_meta()).is_empty());
+}
+
+#[test]
+fn native_commit_lag_retains_uncommitted_log_records_without_displaying_them() {
+    let mut doc = AntigravityDoc::new();
+    let stamp = (crate::js::date::parse("2026-12-23T12:00:00Z") / 1000.0) as i64;
+    doc.apply(&json!({"step_index":0,"type":"USER_INPUT","created_at":"2026-12-23T12:00:00Z","content":"San Diego trip"}));
+    doc.apply(&json!({"inyon_agy":"native","replace":true,"max":-1,"steps":[]}));
+    assert!(doc.items(&mut new_meta()).is_empty());
+    doc.apply(&json!({"inyon_agy":"native","replace":false,"max":0,"steps":[[0,stamp]]}));
+    assert_eq!(doc.items(&mut new_meta()).len(),1);
+    doc.apply(&json!({"inyon_agy":"native","replace":true,"max":-2,"steps":[]}));
+    assert_eq!(doc.items(&mut new_meta()).len(),1,"invalid native frames cannot clear history");
+}

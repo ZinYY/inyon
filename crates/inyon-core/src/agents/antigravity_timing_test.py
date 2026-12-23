@@ -10,7 +10,7 @@ import queue
 import unittest
 from unittest.mock import patch
 
-from antigravity_timing import decorate, open_checkpoint, read_batch
+from antigravity_timing import decorate, open_checkpoint, read_batch, native_snapshot, native_update
 
 
 def varint(value):
@@ -174,6 +174,79 @@ class FramedTest(unittest.TestCase):
         self.assertEqual(records[0]['created_at'], '2026-12-21T12:05:00Z')
         # Cold and incremental reads both end at the same native branch.
         self.assertEqual([r['step_index'] for r in self.batch()[0]], [0, 1])
+
+    def native_db(self, count=4, wal=False):
+        self.database = self.path.parents[4] / 'conversations' / 'test.db'
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.database)
+        if wal:
+            conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB)')
+        created = int(datetime.datetime(2026, 12, 21, 12, tzinfo=datetime.timezone.utc).timestamp())
+        for idx in range(count):
+            conn.execute('INSERT INTO steps VALUES(?,?,?)', (idx, 3, stamp(1, created)))
+        conn.commit()
+        return conn, created
+
+    def test_database_only_rewind_emits_small_atomic_update_and_survives_resume(self):
+        conn, _ = self.native_db()
+        self.addCleanup(conn.close)
+        for idx in range(4):
+            self.append(self.record(idx, 'San Diego stop ' + str(idx)))
+        original = self.path.read_bytes()
+        proc, messages = self.start()
+        initial = self.ready(messages)
+        cursor = initial[-1]['cursor']
+        native = next(r for r in initial if r.get('inyon_agy') == 'native')
+        self.assertTrue(native['replace'])
+        self.assertEqual(native['max'], 3)
+        conn.execute('DELETE FROM steps WHERE idx > 1'); conn.commit()
+        delta = self.ready(messages)
+        self.assertEqual(delta, [{'inyon_agy':'native','replace':False,'max':1,'steps':[]}, {'inyon_agy':'ready','cursor':cursor}])
+        self.assertEqual(self.path.read_bytes(), original)
+        # An idle database emits neither repeat snapshots nor repeated notifications.
+        with self.assertRaises(queue.Empty): messages.get(timeout=0.8)
+        proc.stdin.close(); self.assertEqual(proc.wait(timeout=3), 0)
+        _, fresh = self.start(cursor)
+        reopened = self.ready(fresh)
+        self.assertEqual(reopened[0], {'inyon_agy':'begin'})
+        current = next(r for r in reopened if r.get('inyon_agy') == 'native')
+        self.assertTrue(current['replace'])
+        self.assertEqual(current['max'], 1)
+        self.assertEqual(len(current['steps']), 2)
+        self.assertFalse(any('step_index' in r for r in reopened))
+
+    def test_native_views_handle_wal_empty_and_fast_rewind_regrowth(self):
+        conn, created = self.native_db(wal=True)
+        self.addCleanup(conn.close)
+        old, _ = native_snapshot(self.database, None)
+        # A rewind and regrowth can happen between polls, even above the old maximum.
+        conn.execute('DELETE FROM steps WHERE idx >= 1')
+        for idx in range(1, 6):
+            conn.execute('INSERT INTO steps VALUES(?,?,?)', (idx,3,stamp(1,created+60)))
+        conn.commit()
+        new, _ = native_snapshot(self.database, old)
+        self.assertEqual(new, {0:created, **{i:created+60 for i in range(1,6)}})
+        frame = native_update(old, new)
+        self.assertEqual(len(frame['steps']), 5)
+        self.assertEqual(frame['max'], 5)
+        # Ordinary metadata/status updates need not transmit any native state.
+        conn.execute('UPDATE steps SET status=2 WHERE idx=5'); conn.commit()
+        same, _ = native_snapshot(self.database, new)
+        self.assertIsNone(native_update(new, same))
+        conn.execute('DELETE FROM steps'); conn.commit()
+        empty, _ = native_snapshot(self.database, same)
+        self.assertEqual(native_update(same, empty), {'inyon_agy':'native','replace':False,'max':-1,'steps':[]})
+
+    def test_native_metadata_reads_do_not_write_or_treat_unavailable_as_empty(self):
+        conn, _ = self.native_db(); conn.close()
+        before = self.database.read_bytes()
+        expected = list(self.database.parent.iterdir())
+        native, _ = native_snapshot(self.database, None)
+        self.assertEqual(len(native), 4)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(list(self.database.parent.iterdir()), expected)
+        self.assertIsNone(native_snapshot(self.database.with_name('missing.db'), native))
 
     def test_partial_unicode_line_is_not_committed_until_complete(self):
         self.append(self.record(0))

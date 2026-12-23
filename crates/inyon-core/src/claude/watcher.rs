@@ -1796,6 +1796,7 @@ impl ChatWatcher {
                         w.publish_info();
                     }
                 }
+                Some("native") => batch.borrow_mut().records.push(rec),
                 _ if rec.get("step_index").is_some() => batch.borrow_mut().records.push(rec),
                 _ => {}
             }

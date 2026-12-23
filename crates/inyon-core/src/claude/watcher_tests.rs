@@ -202,6 +202,41 @@ fn agy_appended_rewind_removes_old_tail_atomically_and_survives_reopen() {
 }
 
 #[test]
+fn agy_database_only_rewind_updates_chat_and_reopened_cache_without_log_input() {
+    run(|| async {
+        let (w, fake, phone) = agy_test_reader("agy-native-rewind");
+        wait(20).await;
+        let stream = agy_test_stream(&fake);
+        stream.line(r#"{"inyon_agy":"reset"}"#);
+        for i in 0..3 { agy_test_line(&stream,i,&format!("San Diego stop {i}")); }
+        let stamp = (crate::js::date::parse("2026-12-21T12:00:00Z") / 1000.0) as i64;
+        stream.line(&json!({"inyon_agy":"native","replace":true,"max":2,"steps":[[0,stamp],[1,stamp],[2,stamp]]}).to_string());
+        agy_test_ready(&stream,500);
+        assert_eq!(w.items().len(),3);
+        stream.line(&json!({"inyon_agy":"native","replace":false,"max":0,"steps":[]}).to_string());
+        assert_eq!(w.items().len(),3,"only ready publishes the native change");
+        agy_test_ready(&stream,500); // Same log cursor; no new agent output.
+        assert_eq!(w.items().len(),1);
+        assert!(!reset_texts(&phone).last().unwrap().contains("San Diego stop 2"));
+        watchers().stop("agy-native-rewind:%9");
+        watchers().clear_parked();
+        let fresh = watchers().get("agy-native-rewind","%9");
+        let reader = Rc::new(Phone::default());
+        fresh.subscribe(reader.clone());
+        wait(20).await;
+        assert!(reset_texts(&reader).iter().all(|s| !s.contains("San Diego stop 2")));
+        let next = agy_test_stream(&fake);
+        next.line(r#"{"inyon_agy":"reset"}"#);
+        for i in 0..3 { agy_test_line(&next,i,&format!("San Diego stop {i}")); }
+        next.line(&json!({"inyon_agy":"native","replace":true,"max":0,"steps":[[0,stamp]]}).to_string());
+        agy_test_ready(&next,500);
+        assert_eq!(fresh.items().len(),1);
+        assert!(reset_texts(&reader).iter().all(|s| !s.contains("San Diego stop 2")));
+        watchers().stop("agy-native-rewind:%9");
+    });
+}
+
+#[test]
 fn agy_earlier_pages_extend_past_the_memory_window_without_another_remote_read() {
     run(|| async {
         let (w, fake, phone) = agy_test_reader("agy-pages");
