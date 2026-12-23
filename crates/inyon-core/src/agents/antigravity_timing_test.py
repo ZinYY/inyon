@@ -144,6 +144,37 @@ class FramedTest(unittest.TestCase):
         self.assertTrue(resumed)
         self.assertEqual([r['step_index'] for r in records], [2])
 
+    def test_appended_rewind_removes_old_suffix_and_preserves_boundary(self):
+        for idx in range(4):
+            self.append(self.record(idx, 'Old San Diego stop ' + str(idx)))
+        replacement = dict(self.record(1, 'New Coronado plan'), created_at='2026-12-21T12:05:00Z')
+        self.append(replacement)
+        self.append(dict(self.record(2, 'New Balboa Park plan'), created_at='2026-12-21T12:06:00Z'))
+        self.append(dict(replacement, content='Updated Coronado plan'))
+        self.append(self.record(3, 'Abandoned late result'))
+        records, cursor, _ = self.batch()
+        self.assertEqual([r['step_index'] for r in records], [0, 1, 2])
+        self.assertTrue(records[1]['inyon_rewind'])
+        self.assertEqual(records[1]['content'], 'Updated Coronado plan')
+        self.assertFalse(any('Abandoned' in r['content'] for r in records))
+        # Reopening the same checkpoint is an empty delta, not another history replay.
+        self.assertEqual(self.batch(cursor)[0], [])
+        self.append(dict(self.record(0, 'Another San Diego plan'), created_at='2026-12-21T12:10:00Z'))
+        self.assertEqual(len(self.batch()[0]), 1)
+
+    def test_rewind_in_a_new_batch_keeps_creation_time_for_hub_reconciliation(self):
+        for idx in range(3):
+            self.append(self.record(idx))
+        _, cursor, _ = self.batch()
+        self.append(dict(self.record(1, 'New La Jolla plan'), created_at='2026-12-21T12:05:00Z'))
+        records, _, resumed = self.batch(cursor)
+        self.assertTrue(resumed)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['step_index'], 1)
+        self.assertEqual(records[0]['created_at'], '2026-12-21T12:05:00Z')
+        # Cold and incremental reads both end at the same native branch.
+        self.assertEqual([r['step_index'] for r in self.batch()[0]], [0, 1])
+
     def test_partial_unicode_line_is_not_committed_until_complete(self):
         self.append(self.record(0))
         _, cursor, _ = self.batch()

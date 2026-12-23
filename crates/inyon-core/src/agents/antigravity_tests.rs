@@ -505,3 +505,44 @@ fn finished_agy_replies_close_once_and_use_native_completion_time() {
     doc.apply(&json!({"step_index":6,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-01T14:00:01Z","content":"Enjoy your walk."}));
     assert_match(doc.items(&mut new_meta()).last().unwrap(), json!({"kind":"turn_end","durationMs":0}));
 }
+
+#[test]
+fn appended_rewind_replaces_the_branch_and_ignores_late_abandoned_results() {
+    let mut doc = AntigravityDoc::new();
+    let row = |idx, minute, text| json!({"step_index":idx,"type":"USER_INPUT","created_at":format!("2026-12-23T12:{minute:02}:00Z"),"content":text});
+    doc.apply(&row(0, 0, "San Diego trip"));
+    doc.apply(&row(1, 1, "Old Coronado plan"));
+    doc.apply(&row(2, 2, "Abandoned La Jolla plan"));
+    // Same-step streaming/status updates do not remove later steps.
+    doc.apply(&row(1, 1, "Updated Coronado plan"));
+    assert_eq!(doc.items(&mut new_meta()).len(), 3);
+    doc.apply(&row(1, 5, "New Balboa Park plan"));
+    let text = serde_json::to_string(&doc.items(&mut new_meta())).unwrap();
+    assert!(text.contains("New Balboa Park plan"));
+    assert!(!text.contains("Abandoned"));
+    doc.apply(&row(2, 2, "Abandoned late result"));
+    assert_eq!(doc.items(&mut new_meta()).len(), 2);
+    doc.apply(&row(2, 6, "New waterfront plan"));
+    assert_eq!(doc.items(&mut new_meta()).len(), 3);
+    doc.apply(&row(0, 10, "Start another San Diego plan"));
+    assert_eq!(doc.items(&mut new_meta()).len(), 1);
+}
+
+#[test]
+fn cold_projected_rewind_marker_preserves_the_branch_fence() {
+    let mut doc = AntigravityDoc::new();
+    doc.apply(&json!({"step_index":0,"type":"USER_INPUT","created_at":"2026-12-23T12:00:00Z","content":"San Diego trip"}));
+    doc.apply(&json!({"step_index":1,"type":"USER_INPUT","created_at":"2026-12-23T12:05:00Z","content":"New beach plan","inyon_rewind":true}));
+    doc.apply(&json!({"step_index":2,"type":"USER_INPUT","created_at":"2026-12-23T12:02:00Z","content":"Abandoned old plan"}));
+    assert_eq!(doc.items(&mut new_meta()).len(), 2);
+}
+
+#[test]
+fn repeated_rewind_markers_do_not_remove_the_new_branch() {
+    let mut doc = AntigravityDoc::new();
+    let marker = json!({"step_index":1,"type":"USER_INPUT","created_at":"2026-12-23T12:05:00Z","content":"San Diego beach plan","inyon_rewind":true});
+    doc.apply(&marker);
+    doc.apply(&json!({"step_index":2,"type":"USER_INPUT","created_at":"2026-12-23T12:06:00Z","content":"Coronado"}));
+    doc.apply(&marker);
+    assert_eq!(doc.items(&mut new_meta()).len(), 2);
+}

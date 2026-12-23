@@ -151,6 +151,7 @@ const GOAL_DONE: &str = "<!-- GOAL_COMPLETE -->";
 #[derive(Debug, Clone, Default)]
 pub struct AntigravityDoc {
     steps: BTreeMap<StepIndex, Value>,
+    rewind_fences: BTreeMap<StepIndex, f64>,
 }
 
 /// A `step_index` as the TS's `Map<number, …>` keys it: any number, 3.5 apart from 3, -0 the same
@@ -188,8 +189,24 @@ impl AntigravityDoc {
     }
 
     pub fn apply(&mut self, rec: &Value) {
-        if let Some(i) = Some(rec).at("step_index").num() {
-            self.steps.insert(StepIndex(i), rec.clone());
+        if let Some(i) = Some(rec).at("step_index").num().filter(|i| i.is_finite()) {
+            let index = StepIndex(i);
+            let created = rec.get("created_at").and_then(Value::as_str).map(date::parse).filter(|t| t.is_finite());
+            let old = self.steps.get(&index).and_then(|r| r.get("created_at")).and_then(Value::as_str).map(date::parse).filter(|t| t.is_finite());
+            if let Some(created) = created {
+                if self.rewind_fences.range(..=index).any(|(_, at)| created < *at)
+                    || old.is_some_and(|at| created < at) { return; }
+                if (rec.get("inyon_rewind").and_then(Value::as_bool) == Some(true)
+                    && !self.rewind_fences.get(&index).is_some_and(|at| *at >= created))
+                    || old.is_some_and(|at| created > at) {
+                    // AGY appends the new branch to its diagnostic log, reusing indexes.
+                    // Drop the abandoned suffix; ordinary updates retain their creation time.
+                    self.steps.retain(|key, _| *key < index);
+                    self.rewind_fences.retain(|key, _| *key < index);
+                    self.rewind_fences.insert(index, created);
+                }
+            }
+            self.steps.insert(index, rec.clone());
         }
     }
 

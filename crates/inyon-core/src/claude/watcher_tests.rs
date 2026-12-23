@@ -169,6 +169,39 @@ fn agy_rewrite_keeps_previous_view_until_complete_then_removes_obsolete_steps() 
 }
 
 #[test]
+fn agy_appended_rewind_removes_old_tail_atomically_and_survives_reopen() {
+    run(|| async {
+        let (w, fake, phone) = agy_test_reader("agy-rewind");
+        wait(20).await;
+        let stream = agy_test_stream(&fake);
+        stream.line(r#"{"inyon_agy":"reset"}"#);
+        agy_test_line(&stream, 0, "San Diego trip");
+        agy_test_line(&stream, 1, "Old Coronado plan");
+        agy_test_line(&stream, 2, "Abandoned La Jolla plan");
+        agy_test_ready(&stream, 500);
+        stream.line(&json!({"step_index":1,"type":"USER_INPUT","created_at":"2026-12-21T12:05:00Z","content":"New Balboa Park plan"}).to_string());
+        assert_eq!(w.items().len(), 3, "keep previous complete snapshot until ready");
+        agy_test_ready(&stream, 700);
+        assert_eq!(w.items().len(), 2);
+        let current = reset_texts(&phone).pop().unwrap();
+        assert!(current.contains("New Balboa Park plan"));
+        assert!(!current.contains("Abandoned"));
+        watchers().stop("agy-rewind:%9");
+        let fresh = watchers().get("agy-rewind", "%9");
+        let reader = Rc::new(Phone::default());
+        fresh.subscribe(reader.clone());
+        wait(20).await;
+        let next = agy_test_stream(&fake);
+        next.line(r#"{"inyon_agy":"begin"}"#);
+        agy_test_line(&next, 2, "Abandoned late result");
+        agy_test_ready(&next, 900);
+        assert_eq!(fresh.items().len(), 2);
+        assert!(reset_texts(&reader).iter().all(|s| !s.contains("Abandoned")));
+        watchers().stop("agy-rewind:%9");
+    });
+}
+
+#[test]
 fn agy_earlier_pages_extend_past_the_memory_window_without_another_remote_read() {
     run(|| async {
         let (w, fake, phone) = agy_test_reader("agy-pages");

@@ -135,10 +135,41 @@ def open_checkpoint(path, cursor):
     return file, digest, resumed
 
 
+def record_time(record):
+    try:
+        value = datetime.datetime.fromisoformat(record["created_at"].replace("Z", "+00:00"))
+        return value.timestamp() if value.tzinfo is not None else None
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+
+def apply_step(steps, fences, record):
+    """A reused index with a new creation time starts a new rewind branch."""
+    idx, created = record["step_index"], record_time(record)
+    previous = steps.get(idx)
+    old = record_time(previous) if previous else None
+    if created is not None:
+        if any(at <= idx and created < stamp for at, stamp in fences.items()):
+            return
+        if old is not None and created < old:
+            return  # A late result from the abandoned branch cannot resurrect it.
+        if old is not None and created > old:
+            for key in [key for key in steps if key >= idx]:
+                del steps[key]
+            for key in [key for key in fences if key >= idx]:
+                del fences[key]
+            fences[idx] = created
+            # Keep the boundary after deduplication, including on a cold rebuild.
+            record["inyon_rewind"] = True
+        elif previous and previous.get("inyon_rewind"):
+            record["inyon_rewind"] = True
+    steps[idx] = record
+
+
 def read_batch(file, digest, database):
     # A fixed boundary prevents an active agent from postponing readiness forever.
     end = os.fstat(file.fileno()).st_size
-    steps = {}
+    steps, fences = {}, {}
     while file.tell() < end:
         at = file.tell()
         line = file.readline(end - at)
@@ -152,7 +183,7 @@ def read_batch(file, digest, database):
             if isinstance(idx, bool) or not isinstance(idx, (int, float)) or not math.isfinite(idx):
                 continue
             record = {key: value for key, value in record.items() if key in CHAT_FIELDS}
-            steps[idx] = record
+            apply_step(steps, fences, record)
         except (ValueError, TypeError, OverflowError):
             continue
     # Only the last version of each step crosses the network, with timing looked up once.
