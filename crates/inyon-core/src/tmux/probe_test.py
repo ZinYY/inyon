@@ -9,6 +9,38 @@ import unittest
 
 
 class ProbeTest(unittest.TestCase):
+    def test_status_payloads_preserve_json_escapes_in_system_shell(self):
+        source = Path(__file__).with_name('tmux.rs').read_text()
+        agy = next(line for line in source.splitlines() if line.startswith('for f in "$HOME"/.inyon/agy-status/'))
+        claude = source.split('echo "@@STATUS"', 1)[1].split('echo "@@END"', 1)[0]
+        payload = {
+            'conversation_id': 'san-diego',
+            'model': {'id': 'Orchestrator (Neon)'},
+            'quota': {'gemini-5h': {'remaining_fraction': 0.75}},
+            'subagents': [{'description': ('San Diego waterfront\nVisit Balboa Park\t☀\r\n' * 100)}],
+            'workspace': {'cwd': r'C:\new\trip\cache'},
+            'quoted': 'Say "hello"; literal \\n; literal \\c; 100% complete',
+        }
+        raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        self.assertGreater(len(raw), 4096)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            for folder in ['agy-status', 'status']:
+                d = home / '.inyon' / folder
+                d.mkdir(parents=True)
+                for pane in ['6', '7.1']:
+                    (d / (pane + '.json')).write_text(raw)
+            env = dict(os.environ, HOME=tmp)
+            for section, fields in [(agy, 2), (claude, 4)]:
+                script = 't="$HOME/.inyon"\nlive=" 6 7.1 "\n' + section
+                out = subprocess.run(['/bin/sh', '-c', script], env=env, capture_output=True, text=True, check=True).stdout
+                rows = out.splitlines()
+                self.assertEqual(len(rows), 2, 'escaped newlines must not create extra protocol records')
+                for row in rows:
+                    parts = row.split(' ', fields)
+                    self.assertEqual(parts[-1], raw, 'JSON bytes must survive shell transport unchanged')
+                    self.assertEqual(json.loads(parts[-1]), payload)
+
     def test_job_control_snapshot_is_bounded_to_pane_trees(self):
         source = Path(__file__).with_name('tmux.rs').read_text()
         section = source.split('echo "@@PSJOBS"', 1)[1].split('echo "@@CODEX"', 1)[0]

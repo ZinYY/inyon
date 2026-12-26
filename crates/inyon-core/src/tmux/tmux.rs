@@ -964,7 +964,8 @@ for f in $(find "$HOME/.inyon/status" "$HOME/.inyon/panes" "$HOME/.inyon/agy-sta
   case "$n" in ''|*[!0-9.]*) continue;; esac
   case "$live" in *" $n "*) ;; *) rm -f "$f";; esac
 done
-for f in "$HOME"/.inyon/agy-status/*.json; do [ -f "$f" ] && echo "$(basename "$f" .json) $(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f") $(cat "$f")"; done 2>/dev/null
+# printf preserves JSON escapes (including multiline subagent descriptions).
+for f in "$HOME"/.inyon/agy-status/*.json; do [ -f "$f" ] && printf '%s %s %s\n' "$(basename "$f" .json)" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" "$(cat "$f")"; done 2>/dev/null
 if command -v agy >/dev/null 2>&1; then
   if grep -q 'inyon/agy-statusline.sh' "$HOME/.gemini/antigravity-cli/settings.json" 2>/dev/null && { current() { v=$(sed -n 's/^# inyon-integration \([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null | head -n 1); [ -n "$v" ] && [ "$v" -ge 10 ]; }; current "$HOME/.inyon/agy-statusline.sh"; }; then echo "@@AGYINT installed"; else echo "@@AGYINT missing"; fi
 fi
@@ -1023,7 +1024,7 @@ for f in "$t"/status/*.json; do
   case "$live" in *" $n "*) ;; *) continue;; esac
   w=-; c=-
   if [ -f "${f%.json}.acct" ]; then read -r w cfg < "${f%.json}.acct"; c=$(a() { v=$(tr -d '\n\r' < "$1" 2>/dev/null | grep -o '"oauthAccount": *{[^}]*' | grep -o '"accountUuid": *"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'); echo "${v:--}"; }; a "$cfg"); fi
-  echo "$n $(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f") ${w:--} ${c:--} $(cat "$f")"
+  printf '%s %s %s %s %s\n' "$n" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" "${w:--}" "${c:--}" "$(cat "$f")"
 done 2>/dev/null
 echo "@@END"
 "#;
@@ -1407,6 +1408,33 @@ mod tests {
             .replace("20 10 90 agy agy", "20 10 90 node node /usr/lib/node_modules/@openai/codex/bin/codex.js")
             .replace("30 10 20 agy agy", "30 20 20 codex codex");
         assert_eq!(parse_probe(&wrapped, "", 0, 0.0).unwrap().agent_procs["%1"].pid, 30.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multiline_agy_subagent_descriptions_keep_native_quota_and_context_readable() {
+        let home = crate::test_support::TempDir::new("inyon-agy-status-");
+        let payload = serde_json::json!({
+            "conversation_id":"san-diego",
+            "model":{"id":"Orchestrator (Neon)","display_name":"Orchestrator (Neon)"},
+            "context_window":{"context_window_size":1048576,"total_input_tokens":262144,"used_percentage":25},
+            "quota":{"gemini-5h":{"remaining_fraction":0.75},"gemini-weekly":{"remaining_fraction":0.5}},
+            "subagents":[{"description":"Visit San Diego\nWalk along the waterfront\n@@END\n".repeat(100)}],
+            "workspace":{"cwd":r"C:\new\trip\cache"}
+        });
+        home.write(".inyon/agy-status/6.json", &payload.to_string());
+        let line = PROBE.lines().find(|l| l.starts_with("for f in \"$HOME\"/.inyon/agy-status/")).unwrap();
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(line).env("HOME", &home.0).output().unwrap();
+        assert!(out.status.success());
+        let out = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(out.lines().count(),1);
+        let parsed = parse_probe(&format!("@@AGYSTATUS\n{out}@@END\n"),"",0,0.0).unwrap();
+        assert_eq!(parsed.agy_status["%6"].data,payload);
+        let status = crate::agents::antigravity::agy_status(&parsed.agy_status,Some(true),"%6",0.0,Some("san-diego")).unwrap().status;
+        assert_eq!(status.five_hour.unwrap().pct.0,25.0);
+        assert_eq!(status.seven_day.unwrap().pct.0,50.0);
+        assert_eq!(status.context_size.unwrap().0,1048576.0);
+        assert_eq!(status.context_pct.unwrap().0,25.0);
     }
 
     #[cfg(unix)]
