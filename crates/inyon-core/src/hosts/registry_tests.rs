@@ -1580,6 +1580,55 @@ fn claude_status_identity_supersedes_an_older_hook_after_a_clear() {
 }
 
 #[test]
+fn claude_resumed_history_overrides_only_a_missing_startup_transcript_with_two_live_reports() {
+    run(|| async {
+        let b = ModeBox::new();
+        let startup = "00000000-0000-0000-0000-000000000011";
+        let resumed = "00000000-0000-0000-0000-000000000012";
+        let now = now_ms() as f64 / 1000.0;
+        let evidence = Rc::new(RefCell::new(false));
+        let verified = evidence.clone();
+        let record = format!("{}\n@@PROCSTART live-process", json!({"pid":7,"sessionId":startup,"cwd":"/w","startedAt":(now-100.0)*1000.0,"procStart":"live-process"}));
+        let fake = Fake::install(move |_, cmd, _| {
+            if cmd.contains("@@CAP") { ok(&format!("@@CAP %9\n{}\n", idle(""))) }
+            else if cmd.contains("/.claude/sessions/7.json") { ok(&record) }
+            else if cmd.contains("# inyon:claude-resume-transcript-v1") {
+                assert!(cmd.contains(&format!("[ ! -e '/home/u/.claude/projects/-w/{startup}.jsonl' ]")));
+                assert!(cmd.contains(&format!("[ -f '/home/u/.claude/projects/-w/{resumed}.jsonl' ]")));
+                ok(if *verified.borrow() { "resume-transcript-confirmed" } else { "" })
+            } else { ok("") }
+        });
+        // The native process record is deliberately unchanged throughout resume,
+        // repeat polling, a real native branch, and incomplete/stale evidence.
+        for (confirmed, event_id, event_ts, status_id, directory, expected) in [
+            (true, resumed, now, resumed, "-w", resumed),
+            (true, resumed, now, resumed, "-w", resumed),
+            (false, resumed, now, resumed, "-w", startup),
+            (true, startup, now, resumed, "-w", startup),
+            (true, resumed, now - 200.0, resumed, "-w", startup),
+            (true, resumed, now, resumed, "-elsewhere", startup),
+        ] {
+            *evidence.borrow_mut() = confirmed;
+            let before = fake.cmds().iter().filter(|c| c.contains("# inyon:claude-resume-transcript-v1")).count();
+            let mut p = mode_probe(now);
+            p.home = "/home/u".into();
+            p.hook_panes.insert("%9".into(), HookPaneState { pane: "%9".into(), ts: event_ts,
+                data: json!({"session_id":event_id,"transcript_path":format!("/home/u/.claude/projects/{directory}/{event_id}.jsonl"),"hook_event_name":"SessionStart","source":"resume"}), agent: None, event: None });
+            p.status_panes.insert("%9".into(), crate::tmux::tmux::StatusPane { ts: now,
+                data: json!({"session_id":status_id,"transcript_path":format!("/home/u/.claude/projects/{directory}/{status_id}.jsonl")}), account: None, account_now: None });
+            let pr = Rc::new(RefCell::new(p));
+            registry().annotate_agents(&b.rt, &pr).await.unwrap();
+            let a = pr.borrow().sessions[0].windows[0].panes[0].agent.clone().unwrap();
+            assert_eq!(a.session_id.as_deref(), Some(expected));
+            assert_eq!(a.mapped_by, Some(if expected == resumed { MappedBy::Hook } else { MappedBy::Process }));
+            if event_id != status_id || event_ts < now - 105.0 || directory != "-w" {
+                assert_eq!(fake.cmds().iter().filter(|c| c.contains("# inyon:claude-resume-transcript-v1")).count(), before, "no extra remote check for uncorroborated identities");
+            }
+        }
+    });
+}
+
+#[test]
 fn claude_native_branch_record_supersedes_a_status_line_still_naming_the_parent() {
     run(|| async {
         let b = ModeBox::new();

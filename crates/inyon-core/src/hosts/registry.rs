@@ -1500,17 +1500,38 @@ impl Registry {
             .and_then(|s| claude_hook_identity(&s.data).map(|i| (s.ts, i)));
         let event_identity = hook.as_ref().filter(|h| h.ts >= proc.started_at - 5.0)
             .and_then(|h| claude_hook_identity(&h.data).map(|i| (h.ts, i)));
+        let corroborated_identity = event_identity.as_ref().zip(status_identity.as_ref())
+            .is_some_and(|((_, event), (_, status))| event.0 == status.0);
         let hook_identity = [event_identity, status_identity].into_iter().flatten()
             .max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, identity)| identity);
         // Older Claude versions redraw statusLine with the parent ID after /branch.
         // Its own PID record already names the child. find_transcript validates the
         // owning PID and kernel start token; it never searches by folder or title.
-        let process_identity = if proc.kind == AgentKind::Claude && parked.is_none() {
+        let mut process_identity = if proc.kind == AgentKind::Claude && parked.is_none() {
             if let Some(home) = home.as_deref() {
                 find_transcript(host, home, &TranscriptProc { pid: proc.pid as u32, cwd: proc.cwd.as_deref(), started_at: proc.started_at, resume: None })
                     .await.ok().and_then(|found| found.0)
             } else { None }
         } else { None };
+        // Claude --continue can leave its startup ID in the live PID record even
+        // after resuming another conversation. Do not prefer that nonexistent
+        // transcript over two agreeing reports from this pane. An existing native
+        // branch still wins over a statusLine that redraws the parent after /branch.
+        if corroborated_identity {
+            if let (Some(native), Some((_, reported))) = (&process_identity, &hook_identity) {
+                let normalized = |p: &str| {
+                    let p = p.replace('\\', "/");
+                    if p.as_bytes().get(1) == Some(&b':') { p.to_ascii_lowercase() } else { p }
+                };
+                let (a, b) = (normalized(native), normalized(reported));
+                if a != b && a.rsplit_once('/').map(|p| p.0) == b.rsplit_once('/').map(|p| p.0) {
+                    let check = format!("# inyon:claude-resume-transcript-v1\n[ ! -e {} ] && [ -f {} ] && printf 'resume-transcript-confirmed'", shq(native), shq(reported));
+                    if host.run(&check).await.is_ok_and(|r| r.code == 0 && r.stdout == "resume-transcript-confirmed") {
+                        process_identity = None;
+                    }
+                }
+            }
+        }
         if let Some(id) = side_thread.filter(|id| !owned.contains(id)) {
             info.transcript_path = Some(format!("codex-side:{id}"));
             info.session_id = Some(id);
