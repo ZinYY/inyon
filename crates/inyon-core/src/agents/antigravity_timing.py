@@ -267,10 +267,15 @@ def emit(value):
     sys.stdout.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
+def fork_prefix(session):
+    return pathlib.Path.home() / ".inyon" / "agy-forks" / (session + ".jsonl")
+
+
 def framed(path, cursor=None):
     transcript = pathlib.Path(path)
     conversation = transcript.parents[2]
     database = conversation.parents[1] / "conversations" / (conversation.name + ".db")
+    prefix = fork_prefix(conversation.name)
     file = None
     checkpoint = None
     native_view, native_sig = None, None
@@ -278,9 +283,12 @@ def framed(path, cursor=None):
     # A lost SSH connection closes stdin, even when an idle transcript prints nothing.
     try:
         while True:
+            source = transcript
+            if not source.is_file() and prefix.is_file():
+                source = prefix
             if file is None:
                 try:
-                    file, digest, resumed = open_checkpoint(path, cursor)
+                    file, digest, resumed = open_checkpoint(source, cursor)
                 except FileNotFoundError:
                     if select.select([sys.stdin], [], [], 0.5)[0] and not os.read(sys.stdin.fileno(), 1):
                         return
@@ -290,7 +298,7 @@ def framed(path, cursor=None):
                 native_view, native_sig = None, None
                 observed = os.fstat(file.fileno())
             try:
-                current = os.stat(path)
+                current = os.stat(source)
             except FileNotFoundError:
                 current = None
             offset = file.tell()
@@ -306,6 +314,12 @@ def framed(path, cursor=None):
                     # Validate the full committed prefix after reading and timing enrichment,
                     # before emitting anything. A concurrent rewrite never becomes visible.
                     records, checkpoint = read_batch(file, digest, database)
+                    if first and not resumed and source != prefix and prefix.is_file():
+                        # ACP stores inherited turns in SQLite only. A new log
+                        # starts at the first prompt submitted on this branch.
+                        with prefix.open("rb") as inherited:
+                            earlier, _ = read_batch(inherited, hashlib.sha256(), database)
+                        records = earlier + records
                 except (ValueError, OSError):
                     file.close()
                     file = None

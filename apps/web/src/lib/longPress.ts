@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { haptic } from './haptics.ts'
 
 /**
@@ -6,7 +6,7 @@ import { haptic } from './haptics.ts'
  * that ends the press doesn't also open what's under it. The browser's own long-press menu (copy
  * link and the like) stays out of the way.
  */
-export function useLongPress(fn: () => void, ms = 500) {
+export function useLongPress(fn: (at: { x: number; y: number }) => void, ms = 500) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const start = useRef<{ x: number; y: number } | undefined>(undefined)
   const fired = useRef(false)
@@ -14,15 +14,18 @@ export function useLongPress(fn: () => void, ms = 500) {
     clearTimeout(timer.current)
     start.current = undefined
   }
+  useEffect(() => cancel, [])
   return {
     onPointerDown: (e: React.PointerEvent) => {
-      if (e.pointerType !== 'touch') return
+      cancel()
+      if (e.pointerType !== 'touch' || e.isPrimary === false) return
       fired.current = false
-      start.current = { x: e.clientX, y: e.clientY }
+      const at = { x: e.clientX, y: e.clientY }
+      start.current = at
       timer.current = setTimeout(() => {
         fired.current = true
         haptic('long')
-        fn()
+        fn(at)
       }, ms)
     },
     onPointerMove: (e: React.PointerEvent) => {

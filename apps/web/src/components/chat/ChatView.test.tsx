@@ -1,3 +1,4 @@
+import { ContextMenuHost } from '../ui/ContextMenu.tsx'
 import { afterAll, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { ChatItem, SendState } from '@inyon/protocol'
@@ -91,6 +92,56 @@ function longConversation(turns: number): ChatItem[] {
 describe('ChatView', () => {
   const view = () => <ChatView host="box" pane="%1" agent="claude" onTerminal={() => {}} />
   const load = (items: ChatItem[], info = chatInfo({ sessionId: 'current' })) => act(() => emit({ t: 'chat.reset', key: 'box:%1', info, items, hasMore: true }))
+
+  for (const agent of ['claude', 'codex', 'antigravity'] as const) {
+    test(`fork a folded ${agent} input into an independent unsent draft`, async () => {
+      const target = { claude: '%51', codex: '%52', antigravity: '%53' }[agent]
+      const machine = (pane: string, sessionId: string) => agentPane(pane, agent, { agent: { kind: agent, pid: 1, state: 'idle', sessionId } })
+      useStore.setState({ connected: true, hosts: [host('box', { panes: [machine('%1', 'current'), machine(target, 'child')] })] })
+      const go = mock((_pane: string) => {})
+      const text = 'Which San Diego beach?\n'.repeat(80) + 'Sunset only.'
+      const prompt = item.user(text)
+      const fork = spyOn(api, 'forkBefore').mockResolvedValue({ pane: target, sessionId: 'child' })
+      const refresh = spyOn(api, 'refreshConversation').mockResolvedValue({
+        reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: 'child' }), items: [], hasMore: false },
+        screen: { working: false, width: 80 },
+      })
+      const renderPane = (pane: string) => <><ChatView key={pane} host="box" pane={pane} agent={agent} onTerminal={() => {}} onFork={go} /><ContextMenuHost /></>
+      const view = render(renderPane('%1'))
+      try {
+        load([prompt], chatInfo({ sessionId: 'current', agent }))
+        await flush()
+        fireEvent.contextMenu(screen.getByText('Show more').parentElement!)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Fork' }))
+        await flush()
+        expect(fork).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: prompt.uuid, ts: prompt.ts })
+        expect(refresh).toHaveBeenCalledWith('box', target, { agent, allowPrompt: true, session: 'child' })
+        expect(go).toHaveBeenCalledWith(target)
+        expect(useStore.getState().chats['box:%1'].items).toEqual([prompt])
+        view.rerender(renderPane(target))
+        await flush()
+        expect(view.container.querySelector('textarea')?.value).toBe(text)
+      } finally { fork.mockRestore(); refresh.mockRestore() }
+    })
+  }
+
+  test('long-press opens Copy and Fork, scrolling cancels the press', () => {
+    jest.useFakeTimers()
+    try {
+      useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'claude', { agent: { kind: 'claude', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
+      render(<><ChatView host="box" pane="%1" agent="claude" onTerminal={() => {}} onFork={() => {}} /><ContextMenuHost /></>)
+      load([item.user('San Diego sunset')])
+      const bubble = screen.getByText('San Diego sunset')
+      const down = () => fireEvent.pointerDown(bubble, { pointerType: 'touch', isPrimary: true, clientX: 40, clientY: 20 })
+      down()
+      fireEvent.pointerMove(bubble, { pointerType: 'touch', clientX: 40, clientY: 70 })
+      act(() => jest.advanceTimersByTime(550))
+      expect(screen.queryByRole('menu')).toBeNull()
+      down()
+      act(() => jest.advanceTimersByTime(550))
+      expect(screen.getAllByRole('menuitem').map((v) => v.textContent)).toEqual(['Copy', 'Fork'])
+    } finally { jest.useRealTimers() }
+  })
 
   test('a missed session reset retains readable history with locked input until recovery', () => {
     jest.useFakeTimers()

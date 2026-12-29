@@ -2636,6 +2636,99 @@ async fn fork_claude_rewind(host: &Host, session: &str, selected: &super::branch
     Ok(id.unwrap())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkPoint {
+    agent: AgentKind,
+    session_id: String,
+    message: String,
+    ts: String,
+}
+
+fn fork_script(kind: AgentKind) -> String {
+    let modules: &[&str] = match kind {
+        AgentKind::Claude => &[include_str!("branch.py"), include_str!("claude_fork.py")],
+        AgentKind::Codex => &[include_str!("../agents/codex_history_read.py")],
+        AgentKind::Antigravity => &[include_str!("../agents/antigravity_timing.py")],
+        _ => unreachable!(),
+    };
+    modules.iter().map(|s| s.split("if __name__").next().unwrap())
+        .chain(std::iter::once(include_str!("message_fork.py"))).collect::<Vec<_>>().join("\n")
+}
+
+/// Resolve the point against the live pane, then fork via the agent's own API.
+/// No prompt text, working directory, executable or transcript path comes from the browser.
+pub async fn fork_before(host_id: &str, pane_id: &str, point: ForkPoint) -> HubResult<Value> {
+    require_tmux_management(host_id)?;
+    let (host, found) = agent_pane(host_id, pane_id)?;
+    let kind = point.agent;
+    if !matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity)
+        || point.session_id.is_empty() || !is_session_id_str(Some(&point.session_id), Some(kind))
+        || point.message.is_empty() || point.message.len() > 256 || point.ts.len() > 80 {
+        return Err(http(400, "Invalid conversation or fork point"));
+    }
+    let session = point.session_id.as_str();
+    let info = watchers().peek(host_id, pane_id).map(|w| w.info());
+    let a = found.pane.agent.as_ref().filter(|a| a.kind == kind && a.session_id.as_deref() == Some(session))
+        .filter(|_| info.as_ref().is_none_or(|i| i.session_id.as_deref() == Some(session)))
+        .ok_or_else(|| http(409, "The conversation changed. Refresh before forking."))?;
+    let path = a.transcript_path.as_deref().filter(|p| !p.is_empty() && !p.starts_with("codex-side:"))
+        .ok_or_else(|| http(409, "Wait for the main conversation to load before forking."))?;
+    let proc = registry().agent_proc(host_id, pane_id);
+    let pid = proc.as_ref().map(|p| p.pid);
+    let cwd = proc.as_ref().and_then(|p| p.cwd.clone()).unwrap_or_else(|| found.pane.cwd.clone());
+    let name = format!("{}_fork", found.session.name);
+    let bin = active_bin(&host, kind, pid).await?;
+    let binary = if let Some(exe) = bin.strip_prefix("& '").and_then(|s| s.strip_suffix('\'')) {
+        exe.replace("''", "'")
+    } else {
+        bin.trim_matches('\'').to_owned()
+    };
+    let input = json!({"kind":kind, "sessionId":session, "message":point.message, "ts":point.ts,
+                       "transcript":path, "dir":cwd, "title":name, "windows":on_psmux(host_id), "binary":binary});
+    let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" - {}; fi; done; echo 'Python 3 is required for message forks' >&2; exit 1"#, shq(&input.to_string()));
+    let r = host.exec(&command, ExecOptions::input(fork_script(kind).into_bytes()).with_timeout(85_000)).await?;
+    if r.code != 0 {
+        let reason = r.stderr.jtrim();
+        return Err(http(409, if reason.is_empty() { "Could not fork this conversation" } else { reason }));
+    }
+    let result = serde_json::from_str::<Value>(&r.stdout).map_err(|_| http(409, "Could not verify the new conversation"))?;
+    let child = match result.get("sessionId") {
+        Some(Value::String(id)) if !id.is_empty() && id != session && is_session_id_str(Some(id), Some(kind)) => Some(id.as_str()),
+        // Claude and AGY allocate their empty history on the first send.
+        Some(Value::Null) if kind != AgentKind::Codex => None,
+        _ => return Err(http(409, "The agent did not return an independent conversation")),
+    };
+    let mut cmd = match &proc {
+        Some(p) => {
+            let tokens = argv(&host, p.pid).await.unwrap_or_else(|| {
+                crate::js::re::split_plain(p.args.jtrim(), re!(r"\s+")).into_iter().map(str::to_owned).collect()
+            });
+            resume_command_argv_omitting(kind, child, &tokens, &["--last", "--all", "--resume", "-r", "--resume-session-at", "--remote"])
+        },
+        None => resume_command(kind, child, &kind.def().launch),
+    };
+    let status = a.status.as_ref().or_else(|| info.as_ref().and_then(|i| i.status.as_ref()));
+    if kind == AgentKind::Claude && !cmd.contains("--model") {
+        if let Some(model) = status.and_then(|s| s.model_id.as_deref()).filter(|s| !s.is_empty()) {
+            cmd.push_str(&format!(" --model {}", shq(model)));
+        }
+    }
+    let proxy = match pid {
+        Some(pid) => fork_proxy_environment(&host, pid).await,
+        None => String::new(),
+    };
+    let line = fork_launch_line(&cmd, &bin, &proxy);
+    let target = launch(host_id, &LaunchOpts { name: Some(name), cwd: Some(cwd), ..Default::default() }).await?;
+    if target == pane_id || !re!(r"^%[0-9]+(\.[0-9]+)?$").is_match(&target) {
+        return Err(http(409, "Could not verify the new terminal"));
+    }
+    shell_ready(&host, &target, 8000).await?;
+    type_into(&host, &target, &line, true).await?;
+    registry().refresh(host_id, 1500);
+    Ok(json!({"pane":target, "sessionId":child}))
+}
+
 pub async fn fork_conversation(host_id: &str, pane_id: &str) -> HubResult<String> {
     require_tmux_management(host_id)?;
     let (host, found) = agent_pane(host_id, pane_id)?;

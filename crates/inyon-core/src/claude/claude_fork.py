@@ -37,13 +37,14 @@ def node_binary():
     return next((p for p in candidates if p and Path(p).is_file()), None)
 
 
-def main():
+def main(data=None):
     node = node_binary()
     root = Path.home() / '.inyon/claude-sdk'
     package = root / 'node_modules/@anthropic-ai/claude-agent-sdk/package.json'
     if not node or not package.is_file():
-        raise ValueError('Rewound forks need Node.js and the official Claude Agent SDK on this machine. Run scripts/install-claude-sdk.py from the Inyon repository.')
-    data = json.loads(sys.argv[1])
+        raise ValueError('Claude forks need Node.js and the official Claude Agent SDK on this machine. Run scripts/install-claude-sdk.py from the Inyon repository.')
+    if data is None:
+        data = json.loads(sys.argv[1])
     transcript = Path(data['transcript'])
     if transcript.stem != data['sessionId'] or transcript.parent.parent.name != 'projects':
         raise ValueError('The current Claude transcript does not match its session ID')

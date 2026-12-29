@@ -1,19 +1,20 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
-  Clock3,
+  Clock3, GitFork,
   AlertTriangle, Check, ChevronRight, CircleAlert, CornerDownLeft, File as FileIcon, Image as ImageIcon, Info, Layers, Lightbulb,
   Code as CodeIcon, Loader2, MonitorX, RadioTower, RotateCcw, SquareTerminal, Target, CircleCheck, CircleX, X,
 } from 'lucide-react'
 import { agentDef, type AgentKind, type LiveItem } from '@inyon/protocol'
-import type { Part, Row } from '../../lib/chat.ts'
+import type { Part, Row, UserItem } from '../../lib/chat.ts'
 import { useStore, type PendingMessage } from '../../lib/store.ts'
 import { clock, duration } from '../../lib/format.ts'
 import { goalStatus } from '../../lib/goal.ts'
 import { AgentSpinner } from '../ui/status.tsx'
 import { AntigravityMark, CodexMark, TileMark } from '../ui/AgentMarks.tsx'
 import { CopyButton, Markdown } from './Markdown.tsx'
-import { contextMenu, copyItem } from '../ui/ContextMenu.tsx'
+import { useLongPress } from '../../lib/longPress.ts'
+import { contextMenu, copyItem, openContextMenu } from '../ui/ContextMenu.tsx'
 import { Fold, useFold } from '../ui/Fold.tsx'
 import { SpecialTool, ToolGroup, TurnSettled, useArrived } from './Tools.tsx'
 import { ChatAgent, ChatHost } from './agent.ts'
@@ -25,9 +26,18 @@ export { ChatAgent }
 /** Rewinds the conversation to just before a message, when the agent can (Codex). */
 export const ChatRewind = createContext<((text: string) => void) | undefined>(undefined)
 
+export const ChatFork = createContext<((item: UserItem) => void) | undefined>(undefined)
+
 export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row, { type: 'user' }> }) {
   const { item } = row
   const rewind = useContext(ChatRewind)
+  const fork = useContext(ChatFork)
+  const actions = () => [
+    copyItem('copy', 'Copy', item.text, 'Message'),
+    fork && { key: 'fork', label: 'Fork', icon: <GitFork className="size-4" />, onSelect: () => fork(item) },
+    rewind && { key: 'rewind', label: 'Rewind to here…', icon: <RotateCcw className="size-4" />, onSelect: () => rewind(item.text) },
+  ]
+  const press = useLongPress((at) => openContextMenu(at, actions()))
   if (item.shell) {
     return (
       <div className="flex justify-end">
@@ -39,16 +49,19 @@ export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row
       </div>
     )
   }
-  const menu = contextMenu(() => [
-    copyItem('copy', 'Copy message', item.text, 'Message'),
-    rewind && { key: 'rewind', label: 'Rewind to here…', icon: <RotateCcw className="size-4" />, onSelect: () => rewind(item.text) },
-  ])
   return (
     <div className="group flex flex-col items-end">
       <div
-        {...menu}
+        {...press}
+        onContextMenu={(e) => {
+          press.onContextMenu(e)
+          if (!e.defaultPrevented && !e.shiftKey && openContextMenu({ x: e.clientX, y: e.clientY }, actions())) {
+            e.preventDefault()
+            e.stopPropagation()
+          }
+        }}
         className={clsx(
-          'relative min-w-0 max-w-[88%] whitespace-pre-wrap break-words rounded-3xl bg-bubble px-4 py-2.5 text-[15px] leading-[1.55] sm:max-w-[78%]',
+          '[@media(pointer:coarse)]:select-none [-webkit-touch-callout:none] relative min-w-0 max-w-[88%] whitespace-pre-wrap break-words rounded-3xl bg-bubble px-4 py-2.5 text-[15px] leading-[1.55] sm:max-w-[78%]',
         )}
       >
         {item.images > 0 && (

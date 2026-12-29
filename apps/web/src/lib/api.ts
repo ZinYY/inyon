@@ -440,6 +440,8 @@ export const api = {
   gitCommit: (host: string, pane: string, message: string) => request<{ commit: string }>('POST', `${panePath(host, pane)}/git/commit`, { message }, 70_000),
   gitPush: (host: string, pane: string) => request('POST', `${panePath(host, pane)}/git/push`, undefined, 100_000),
   /** a copy of the conversation in a new window next to this one */
+  forkBefore: (host: string, pane: string, point: { agent: AgentKind; sessionId: string; message: string; ts: string }) =>
+    request<{ pane: string; sessionId: string | null }>('POST', `${panePath(host, pane)}/fork-before`, point, 110_000),
   fork: (host: string, pane: string) => request<{ pane: string }>('POST', `${panePath(host, pane)}/fork`, undefined, 30_000),
   signIn: (id: string, agent: AgentKind) => request<{ pane: string }>('POST', `${h(id)}/signin`, { agent }),
   signInScreen: (id: string, pane: string) => request<SignInScreen>('GET', `${h(id)}/signin/${paneSlug(pane)}`),

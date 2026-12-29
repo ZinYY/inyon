@@ -67,6 +67,7 @@ jobs:
       - run: python3 -m unittest discover -s crates/inyon-core/src/claude -p side_source_test.py
       - run: python3 scripts/install-claude-sdk.py
       - run: python3 -m unittest discover -s crates/inyon-core/src/claude -p claude_fork_test.py
+      - run: python3 -m unittest discover -s crates/inyon-core/src/claude -p message_fork_test.py
       - run: bun run typecheck
       - run: bun test
         working-directory: apps/web

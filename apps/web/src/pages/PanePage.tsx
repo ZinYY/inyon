@@ -1,12 +1,12 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { LEAVE_MS } from '../components/ui/AnimatedList.tsx'
 import { socket } from '../lib/socket.ts'
-import { useParams, useSearchParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { LogIn } from 'lucide-react'
 import { agentDef, chatKey, type BackgroundTask, type SubagentInfo } from '@inyon/protocol'
 import { paneFromSlug } from '../lib/api.ts'
 import { hydrateChat, useStore } from '../lib/store.ts'
-import { paneTitle } from '../lib/overview.ts'
+import { paneHref, paneTitle } from '../lib/overview.ts'
 import { SkinScope } from '../lib/skin.tsx'
 import { ChatActionsContext } from '../lib/chatActions.ts'
 import { Button, Empty, Waiting } from '../components/ui/primitives.tsx'
@@ -47,8 +47,10 @@ const useWide = () => {
 
 export function PanePage() {
   const params = useParams()
+  const navigate = useNavigate()
   const host = decodeURIComponent(params.host!)
   const pane = paneFromSlug(params.pane!)
+  const openFork = useCallback((target: string) => navigate(paneHref(host, target)), [host, navigate])
   const [search, setSearch] = useSearchParams()
   const loaded = useStore((s) => s.hostsLoaded)
   const sidePanel = useStore((s) => s.settings.sidePanel)
@@ -143,7 +145,7 @@ export function PanePage() {
                 ) : view === 'chat' ? (
                   // each view rises in over the one it replaces; another session's chat comes in the same way
                   <div key={`chat:${host}${pane}`} className="animate-page flex min-h-0 flex-1 flex-col">
-                    {agent === 'devin' ? <DevinPaneChat host={host} pane={pane} /> : <ChatView host={host} pane={pane} agent={agent} onTerminal={() => setView('terminal')} controls={agent ? <ComposerControls s={s} /> : undefined} ultracode={s.ultracode} />}
+                    {agent === 'devin' ? <DevinPaneChat host={host} pane={pane} /> : <ChatView onFork={openFork} host={host} pane={pane} agent={agent} onTerminal={() => setView('terminal')} controls={agent ? <ComposerControls s={s} /> : undefined} ultracode={s.ultracode} />}
                   </div>
                 ) : (
                   <div key="terminal" className="animate-page flex min-h-0 flex-1 flex-col">

@@ -49,6 +49,12 @@ const DRAFTS = new Map<string, string>()
 /** per pane, the draft both sides last agreed on when the composer went away (the terminal view, another chat) */
 const SYNCED = new Map<string, string>()
 
+/** Local unsent draft. Never paste the selected prompt into a terminal or send it as a command. */
+export function seedForkDraft(key: string, text: string) {
+  DRAFTS.set(key, text)
+  SYNCED.set(key, '')
+}
+
 /**
  * Attachments per session, outside the component like the text drafts: leaving the page (or an
  * upload finishing while you're elsewhere) must not drop a file you meant to send.

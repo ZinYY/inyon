@@ -1,5 +1,5 @@
 import { useMessageNavigation } from './MessageNavigation.tsx'
-import { changeConversation, isClearing, waitForConnection, recoverConnection } from '../../lib/clearConversation.ts'
+import { type RefreshOptions, changeConversation, isClearing, waitForConnection, recoverConnection } from '../../lib/clearConversation.ts'
 import { readingPosition, rememberReadingPosition } from '../../lib/readingPosition.ts'
 import { ClearingConversation, ConversationWait } from './ClearingConversation.tsx'
 import { ConversationColumn, ComposerDock } from './ChatChrome.tsx'
@@ -13,16 +13,16 @@ import { socket } from '../../lib/socket.ts'
 import { msgKey, notifyTag, patchChat, PENDING_MS, toast, useStore, type PendingMessage } from '../../lib/store.ts'
 import { clearNativeNotification } from '../../lib/native.ts'
 import { accepted, othersSends, settle as settleSends } from '../../lib/pending.ts'
-import { buildRows } from '../../lib/chat.ts'
+import { buildRows, type UserItem } from '../../lib/chat.ts'
 import { api, isTransient, withRetries } from '../../lib/api.ts'
 import { AgentLogo, useReplyFont } from '../../lib/skin.tsx'
 import { Button, Empty, openMenu } from '../ui/primitives.tsx'
-import { AssistantTurn, ChatAgent, ChatRewind, CommandRow, GoalRow, LiveTurn, NoticeRow, PendingBubble, QueuedBubble, UserMessage, WorkingIndicator } from './Messages.tsx'
+import { AssistantTurn, ChatAgent, ChatFork, ChatRewind, CommandRow, GoalRow, LiveTurn, NoticeRow, PendingBubble, QueuedBubble, UserMessage, WorkingIndicator } from './Messages.tsx'
 import { ChatHost } from './agent.ts'
 import { ReplyFont } from './copy.tsx'
 import { PromptCard } from './PromptCard.tsx'
 import { ChatJobs } from './Tools.tsx'
-import { Composer } from './Composer.tsx'
+import { Composer, seedForkDraft } from './Composer.tsx'
 import { FailedScreen } from './FailedScreen.tsx'
 import { HeldBubble } from './HeldBubble.tsx'
 import { ScheduledBubble } from './ScheduledBubble.tsx'
@@ -38,7 +38,7 @@ const NO_HELD: HeldPrompt[] = []
 const NO_PENDING: PendingMessage[] = []
 const NO_LIVE: LiveItem[] = []
 
-export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }: { host: string; pane: string; agent?: AgentKind; onTerminal: () => void; controls?: React.ReactNode; ultracode?: boolean }) {
+export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultracode }: { host: string; pane: string; agent?: AgentKind; onTerminal: () => void; onFork?: (pane: string) => void; controls?: React.ReactNode; ultracode?: boolean }) {
   const key = chatKey(host, pane)
   const currentChat = useStore((s) => s.chats[key])
   const operation = currentChat?.clearing
@@ -352,6 +352,29 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
     for (const p of useStore.getState().chats[key]?.pending ?? []) if (p.status === 'failed' && p.retryable && !p.remote) void retry(p.id, p.text, true)
   }, [connected, key, clearing])
 
+  const visible = useRef(false)
+  useEffect(() => {
+    visible.current = true
+    return () => { visible.current = false }
+  }, [key])
+  const source = chat?.info?.sessionId
+  const fork = useCallback(async (item: UserItem) => {
+    if (!source || !agent || !onFork || !visible.current) return
+    const options: RefreshOptions = { agent, allowPrompt: true }
+    await changeConversation(host, pane, 'Forking conversation', async () => {
+      const target = await api.forkBefore(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts })
+      if (!target.pane || target.pane === pane || target.sessionId === source) throw new Error('Could not verify the new session.')
+      if (target.sessionId) options.session = target.sessionId
+      return target
+    }, options, {
+      messageFork: true,
+      onReady: (target) => {
+        seedForkDraft(chatKey(host, target), item.text)
+        if (visible.current) onFork(target)
+      },
+    })
+  }, [host, pane, agent, source, onFork])
+
   const rewind = useCallback(async (text: string) => {
     const short = text.length > 60 ? `${text.slice(0, 60)}…` : text
     if (!(await confirmAction({ title: 'Rewind the conversation?', body: `Codex forgets "${short}" and everything after it.`, yes: 'Rewind', danger: true }))) return
@@ -411,6 +434,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
   return (
     <ChatAgent.Provider value={agent}>
     <ChatHost.Provider value={host}>
+    <ChatFork.Provider value={onFork && source && running && !waiting && !sideConversation && (agent === 'codex' || agent === 'claude' || agent === 'antigravity') ? fork : undefined}>
     <ChatRewind.Provider value={agent === 'codex' && running && !working && !waiting ? rewind : undefined}>
     <ChatJobs.Provider value={jobs}>
       <ReplyFont.Provider value={font}>
@@ -552,6 +576,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
       </ReplyFont.Provider>
     </ChatJobs.Provider>
     </ChatRewind.Provider>
+    </ChatFork.Provider>
     </ChatHost.Provider>
     </ChatAgent.Provider>
   )

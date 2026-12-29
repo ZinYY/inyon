@@ -730,6 +730,14 @@ pub fn add(routes: &mut Routes) {
     guarded(routes, "/api/hosts/:id/panes/:pane/git/push", vec![(M::POST, h(|r| async move { Ok(json_of(&workspace::git_push(&id(&r), &pane(&r)).await?)) }))]);
     guarded(
         routes,
+        "/api/hosts/:id/panes/:pane/fork-before",
+        vec![(M::POST, h(|mut r| async move {
+            let point = serde_json::from_value(r.body().await?).map_err(|_| http(400, "Invalid fork point"))?;
+            Ok(json_of(&actions::fork_before(&id(&r), &pane(&r), point).await?))
+        }))],
+    );
+    guarded(
+        routes,
         "/api/hosts/:id/panes/:pane/fork",
         vec![(M::POST, h(|r| async move { Ok(ok_json(&json!({ "pane": actions::fork_conversation(&id(&r), &pane(&r)).await? }))) }))],
     );

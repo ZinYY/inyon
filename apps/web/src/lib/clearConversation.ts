@@ -1,7 +1,7 @@
 import { chatKey, type AgentKind, type ScreenState, type ServerMsg } from '@inyon/protocol'
 import { api } from './api.ts'
 import { socket } from './socket.ts'
-import { patchChat, useStore, type ChatState } from './store.ts'
+import { patchChat, toast, useStore, type ChatState } from './store.ts'
 import { inheritReadingPosition } from './readingPosition.ts'
 
 export interface RefreshOptions {
@@ -27,6 +27,7 @@ export interface ClearingConversation {
   options: RefreshOptions
   target?: string
   onReady?: (pane: string) => void
+  messageFork?: boolean
   rewind?: boolean
   error?: string
   reconnect?: boolean
@@ -104,7 +105,7 @@ async function finish(host: string, pane: string, operation: ClearingConversatio
     if (!current(key, operation) || operation.reconnect && !reachable(host)) return false
     applySnapshot(host, target, result, operation.reconnect)
     patchChat(key, () => ({ clearing: undefined, rewindFlow: operation.rewind && !!result.screen.prompt }))
-    if (target !== pane) inheritReadingPosition(key, chatKey(host, target))
+    if (target !== pane && !operation.messageFork) inheritReadingPosition(key, chatKey(host, target))
     operation.onReady?.(target)
     return true
   } finally { unsubscribe() }
@@ -113,7 +114,7 @@ async function finish(host: string, pane: string, operation: ClearingConversatio
 /** One mutation, then one authoritative read. Never retry a potentially destructive command. */
 export async function changeConversation(
   host: string, pane: string, label: string, action: () => Promise<unknown>,
-  options: RefreshOptions = {}, extra: Pick<ClearingConversation, 'rewind' | 'onReady'> = {},
+  options: RefreshOptions = {}, extra: Pick<ClearingConversation, 'rewind' | 'onReady' | 'messageFork'> = {},
 ) {
   if (isClearing(host, pane)) return false
   const key = chatKey(host, pane)
@@ -125,6 +126,12 @@ export async function changeConversation(
     if (result && typeof result === 'object' && 'pane' in result && typeof result.pane === 'string') operation.target = result.pane
     return await finish(host, pane, operation)
   } catch (e) {
+    if (operation.messageFork && !operation.target && current(key, operation)) {
+      // No new pane to refresh. Never retry the mutation or refresh the source as the fork.
+      patchChat(key, () => ({ clearing: undefined }))
+      toast({ title: 'Could not fork', body: (e as Error).message, tone: 'error' })
+      return false
+    }
     if (current(key, operation)) patchChat(key, () => ({ clearing: { ...operation, phase: 'failed', error: (e as Error).message } }))
     return false
   } finally { unsubscribe() }
