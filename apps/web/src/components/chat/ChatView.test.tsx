@@ -203,7 +203,71 @@ describe('ChatView', () => {
     }
   })
 
-  test('long-press keeps native selection and adds whole-message actions, scrolling cancels the press', async () => {
+  test('narrow touch bubbles keep long-press selection and only double taps open actions and buzz once', async () => {
+    const width = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    const original = Object.getOwnPropertyDescriptor(navigator, 'vibrate')
+    const vibrate = mock(() => true)
+    const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: false, reason: 'First input only' })
+    jest.useFakeTimers()
+    try {
+      Object.defineProperty(window, 'innerWidth', { value: 360, configurable: true })
+      Object.defineProperty(navigator, 'vibrate', { value: vibrate, configurable: true })
+      useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'codex', { agent: { kind: 'codex', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
+      render(<><ChatView host="box" pane="%1" agent="codex" onTerminal={() => {}} onFork={() => {}} /><ContextMenuHost /></>)
+      load([item.user('San Diego gardens')], chatInfo({ agent: 'codex', sessionId: 'current' }))
+      const bubble = screen.getByText('San Diego gardens')
+      const point = (x: number, y: number) => ({ pointerType: 'touch', isPrimary: true, clientX: x, clientY: y })
+      const tap = (x: number, y: number) => {
+        fireEvent.pointerDown(bubble, point(x, y))
+        fireEvent.pointerUp(bubble, point(x, y))
+      }
+      const actions = () => screen.queryByRole('toolbar', { name: 'Message actions' })
+      fireEvent.pointerDown(bubble, point(20, 60))
+      act(() => jest.advanceTimersByTime(550))
+      expect(fireEvent.contextMenu(bubble)).toBe(true)
+      fireEvent.pointerUp(bubble, point(20, 60))
+      expect(actions()).toBeNull()
+      tap(20, 60)
+      act(() => jest.advanceTimersByTime(500))
+      tap(20, 60)
+      tap(200, 120)
+      fireEvent.pointerDown(bubble, point(200, 120))
+      fireEvent.pointerMove(bubble, point(200, 180))
+      fireEvent.pointerUp(bubble, point(200, 120))
+      tap(351, 18)
+      expect(actions()).toBeNull()
+      expect(check).not.toHaveBeenCalled()
+      expect(vibrate).not.toHaveBeenCalled()
+      tap(350, 20)
+      fireEvent.doubleClick(bubble)
+      await flush()
+      expect(vibrate).toHaveBeenCalledTimes(1)
+      expect(check).toHaveBeenCalledTimes(1)
+      const tools = actions()!
+      expect(parseFloat(tools.style.left) + parseFloat(tools.style.width)).toBeLessThanOrEqual(352)
+      expect(parseFloat(tools.style.top)).toBeGreaterThan(20)
+      expect(Array.from(tools.querySelectorAll('button')).map((v) => [v.textContent, v.disabled])).toEqual([['Copy', false], ['Cannot fork', true]])
+      fireEvent.scroll(document)
+      expect(actions()).toBeNull()
+      tap(10, 300)
+      tap(10, 300)
+      await flush()
+      expect(parseFloat(actions()!.style.left)).toBe(8)
+      expect(parseFloat(actions()!.style.top)).toBeLessThan(300)
+      fireEvent.pointerDown(document.body, { pointerType: 'touch' })
+      expect(actions()).toBeNull()
+    } finally {
+      check.mockRestore()
+      if (width) Object.defineProperty(window, 'innerWidth', width)
+      else Reflect.deleteProperty(window, 'innerWidth')
+      if (original) Object.defineProperty(navigator, 'vibrate', original)
+      else Reflect.deleteProperty(navigator, 'vibrate')
+      fireEvent.pointerDown(document.body, { pointerType: 'mouse' })
+      jest.useRealTimers()
+    }
+  })
+
+  test('wide touch long-press keeps native selection and adds whole-message actions, scrolling cancels the press', async () => {
     const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: false, reason: 'First input only' })
     jest.useFakeTimers()
     try {

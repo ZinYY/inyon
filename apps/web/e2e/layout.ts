@@ -16,11 +16,12 @@ const server = Bun.serve({
 const base = `http://127.0.0.1:${server.port}`
 
 const now = Date.now()
+const sessionId = 'san-diego-walk'
 const host = {
   config: { id: 'box', name: 'studio', kind: 'local' }, status: 'online', hostname: 'studio', integration: 'installed', tmux: 'ok',
   agents: ['claude'], signedIn: ['claude'], os: 'Linux', latencyMs: 30, updatedAt: now, lastSeen: now,
   sessions: [{ id: '$1', name: 'app', attached: 0, windows: [{ id: '@1', index: 1, name: '', active: true, activity: now / 1000, panes: [
-    { id: '%1', index: 0, active: true, command: 'claude', cwd: '/home/sam/app', title: '✳ Fix the login test', width: 80, height: 40, dead: false, agent: { kind: 'claude', pid: 1, state: 'idle', mode: 'default' } },
+    { id: '%1', index: 0, active: true, command: 'claude', cwd: '/home/sam/app', title: '✳ Fix the login test', width: 80, height: 40, dead: false, agent: { sessionId, kind: 'claude', pid: 1, state: 'idle', mode: 'default' } },
   ] }] }],
 }
 const ts = new Date(now).toISOString()
@@ -30,8 +31,11 @@ const items = [
   { kind: 'command', seq: 2, uuid: 'u2', ts, name: '!', args: 'ls -la', output: 'total 48\n-rw-r--r-- 1 sam sam 812 package.json' },
   { kind: 'user', seq: 3, uuid: 'u3', ts, text: longCommand, images: 0, shell: true },
   { kind: 'user', seq: 4, uuid: 'u4', ts, text: 'for f in *.ts; do\n  echo "$f"\ndone', images: 0, shell: true },
+  { kind: 'user', seq: 5, uuid: 'u5', ts, text: 'A San Diego sunset walk?', queued: true, images: 0 },
+  { kind: 'assistant', seq: 6, uuid: 'u6', ts, msgId: 'm', block: { type: 'text', text: 'Try Sunset Cliffs.' } },
+  { kind: 'turn_end', seq: 7, uuid: 'u7', ts, durationMs: 1108000 },
 ]
-const info = { hostId: 'box', paneId: '%1', running: true, agent: 'claude', queue: [], tasks: [], subagents: [], artifacts: [], stats: { turns: 3, compactions: 0 } }
+const info = { sessionId, hostId: 'box', paneId: '%1', running: true, agent: 'claude', queue: [], tasks: [], subagents: [], artifacts: [], stats: { turns: 3, compactions: 0 } }
 const typed = { short: '!ls -la', long: `!${longCommand}`, multi: '!for f in *.ts; do\n  echo "$f"\ndone' }
 
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {})
@@ -40,9 +44,10 @@ let checks = 0
 try {
   for (const width of [320, 375, 390, 430])
     for (const scheme of ['light', 'dark'] as const) {
-      const ctx = await browser.newContext({ ...devices['iPhone 13'], viewport: { width, height: 760 }, colorScheme: scheme, reducedMotion: 'reduce' })
+      const ctx = await browser.newContext({ ...devices['iPhone 13'], viewport: { width, height: 760 }, colorScheme: scheme, reducedMotion: scheme === 'light' ? 'reduce' : 'no-preference' })
       await ctx.route(/\/api\//, (r) => r.fulfill({ json: {} }))
       await ctx.route('**/api/session', (r) => r.fulfill({ json: { authed: true } }))
+      await ctx.route('**/fork-before/check', (r) => r.fulfill({ json: { canFork: true } }))
       await ctx.routeWebSocket(/\/ws(\?|$)/, (ws) =>
         ws.onMessage((m) => {
           const msg = JSON.parse(String(m))
@@ -55,6 +60,28 @@ try {
       const box = page.getByRole('textbox', { name: /^Message/ })
       await box.waitFor()
       await page.locator('.bg-bubble.font-mono').nth(2).waitFor()
+      const times = page.getByText(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/)
+      await times.nth(1).waitFor({ timeout: 3000 })
+      const clipped = await times.evaluateAll((els) => els.some((el) => {
+        const box = el.closest('.group')!.getBoundingClientRect()
+        return Array.from(el.parentElement!.children).some((part) => {
+          const r = part.getBoundingClientRect()
+          return r.left < box.left - 8 || r.right > box.right + 1 || r.bottom > box.bottom + 1 || part.getClientRects().length !== 1
+        })
+      }))
+      if (clipped || !await page.getByText('· worked 18m 28s').isVisible()) problems.push(`${width}px ${scheme}: timestamp or duration clipped`)
+      const prompt = page.getByText('A San Diego sunset walk?')
+      const toolbar = page.getByRole('toolbar', { name: 'Message actions' })
+      await prompt.tap()
+      if (await toolbar.isVisible()) problems.push(`${width}px ${scheme}: single tap opened actions`)
+      await prompt.tap()
+      await toolbar.getByRole('button', { name: 'Fork', exact: true }).waitFor({ timeout: 3000 })
+      const bounds = await toolbar.boundingBox()
+      if (!bounds || await toolbar.evaluate((el) => el.scrollWidth > el.clientWidth) || bounds.x < 0 || bounds.x + bounds.width > width || bounds.y < 0 || bounds.y + bounds.height > 760) {
+        problems.push(`${width}px ${scheme}: double-tap actions outside viewport`)
+      }
+      await page.keyboard.press('Escape')
+      checks += 2
       for (const [name, text] of Object.entries(typed)) {
         await box.fill(text)
         await page.waitForTimeout(100)

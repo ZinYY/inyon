@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, setSystemTime, test } from 'bun:test'
-import { basename, bytes, clock, duration, liveWindow, modelName, money, openLink, paneLabel, resetClock, resetsIn, responseTime, shortPath, since, tailPath, timeAgo, tokens } from './format.ts'
+import { basename, bytes, clock, duration, messageTime, liveWindow, modelName, money, openLink, paneLabel, resetClock, resetsIn, responseTime, shortPath, since, tailPath, timeAgo, tokens } from './format.ts'
 
 const NOW = Date.UTC(2026, 9, 11, 12, 0, 0)
 afterEach(() => setSystemTime())
@@ -101,6 +101,13 @@ describe('timeAgo and since', () => {
 test('clock', () => {
   expect(clock('')).toBe('')
   expect(clock(new Date(NOW).toISOString())).toMatch(/\d:\d\d/)
+})
+
+test('messageTime uses local calendar fields and a zero-padded 24-hour clock', () => {
+  expect(messageTime('')).toBe('')
+  expect(messageTime('invalid')).toBe('')
+  expect(messageTime(new Date(2026, 11, 29, 23, 21, 59).toISOString())).toBe('2026/12/29 23:21')
+  expect(messageTime(new Date(2027, 0, 2, 0, 5).toISOString())).toBe('2027/01/02 00:05')
 })
 
 describe('modelName', () => {

@@ -54,6 +54,15 @@ export function clock(ts: string) {
   return t ? new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : ''
 }
 
+/** Chat timestamps use the viewer's local time, including across midnight. */
+export function messageTime(ts: string) {
+  const t = Date.parse(ts)
+  if (!t) return ''
+  const d = new Date(t)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}/${two(d.getMonth() + 1)}/${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
 export function modelName(id?: string) {
   if (!id) return ''
   // "claude-opus-4-6[1m]" is the 1M-context variant of the same model
