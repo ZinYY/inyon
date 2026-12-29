@@ -125,6 +125,40 @@ describe('ChatView', () => {
     })
   }
 
+  test('Copy uses the whole folded prompt and a stale fork never switches the source', async () => {
+    const secure = Object.getOwnPropertyDescriptor(window, 'isSecureContext')
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = mock(async (_text: string) => {})
+    const go = mock(() => {})
+    const fork = spyOn(api, 'forkBefore').mockRejectedValue(new Error('The conversation changed.'))
+    const text = 'San Diego weather and beaches\n'.repeat(200) + 'End of the prompt.'
+    const prompt = item.user(text)
+    try {
+      Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+      useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'claude', { agent: { kind: 'claude', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
+      render(<><ChatView host="box" pane="%1" agent="claude" onTerminal={() => {}} onFork={go} /><ContextMenuHost /></>)
+      load([prompt])
+      const click = async (name: string) => {
+        fireEvent.contextMenu(screen.getByText('Show more').parentElement!)
+        fireEvent.click(screen.getByRole('menuitem', { name }))
+        await flush()
+      }
+      await click('Copy')
+      expect(writeText).toHaveBeenCalledWith(text)
+      await click('Fork')
+      expect(go).not.toHaveBeenCalled()
+      expect(useStore.getState().chats['box:%1'].clearing).toBeUndefined()
+      expect(useStore.getState().chats['box:%1'].items).toEqual([prompt])
+    } finally {
+      fork.mockRestore()
+      if (secure) Object.defineProperty(window, 'isSecureContext', secure)
+      else Reflect.deleteProperty(window, 'isSecureContext')
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
   test('long-press opens Copy and Fork, scrolling cancels the press', () => {
     jest.useFakeTimers()
     try {
@@ -140,7 +174,10 @@ describe('ChatView', () => {
       down()
       act(() => jest.advanceTimersByTime(550))
       expect(screen.getAllByRole('menuitem').map((v) => v.textContent)).toEqual(['Copy', 'Fork'])
-    } finally { jest.useRealTimers() }
+    } finally {
+      fireEvent.pointerDown(document.body, { pointerType: 'mouse' })
+      jest.useRealTimers()
+    }
   })
 
   test('a missed session reset retains readable history with locked input until recovery', () => {
