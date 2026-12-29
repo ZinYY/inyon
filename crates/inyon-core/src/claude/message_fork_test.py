@@ -83,3 +83,59 @@ class MessageForkTests(unittest.TestCase):
             self.assertFalse(funcs['check'](data)['canFork'])
             with self.assertRaises(ValueError):
                 funcs['resolve'](data)
+
+    def test_codex_reply_requires_exact_completed_turn(self):
+        funcs = helpers('../agents/codex_history_read.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'sessions/rollout-trip.jsonl'
+            path.parent.mkdir()
+            def row(kind, **payload):
+                return json.dumps(dict(type=kind, timestamp='stamp', payload=payload)) + '\n'
+            def reply(key, phase='final_answer'):
+                return row('response_item', type='message', id=key, role='assistant', phase=phase)
+            path.write_text(row('session_meta') + row('turn_context', turn_id='a') +
+                            reply('mid', 'commentary') + reply('done') +
+                            row('event_msg', type='task_complete', turn_id='a') +
+                            row('turn_context', turn_id='b') + reply('aborted') +
+                            row('event_msg', type='turn_aborted', turn_id='b') +
+                            row('turn_context', turn_id='c') + reply('live'))
+            data = dict(kind='codex', sessionId='trip', transcript=str(path), afterReply=True, ts='stamp', message='done')
+            self.assertEqual(funcs['check'](dict(data, also=[['mid','stamp'], ['aborted','stamp'], ['live','stamp'], ['done','stale']])),
+                             {'available': [True, False, False, False, False]})
+            self.assertEqual(funcs['resolve'](data), 'a')
+            with self.assertRaises(ValueError):
+                funcs['resolve'](dict(data, message='live'))
+
+    def test_claude_reply_uses_last_visible_block_and_not_an_open_tool(self):
+        funcs = helpers('branch.py', 'claude_fork.py')
+        funcs['sdk_runtime'] = lambda: None
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'projects/san-diego/trip.jsonl'
+            path.parent.mkdir(parents=True)
+            blocks = [dict(type='thinking', thinking='parks'), dict(type='text', text='Balboa Park')]
+            rows = [dict(uuid='u', type='user', message=dict(role='user',content='San Diego?')),
+                    dict(uuid='a', parentUuid='u', type='assistant', timestamp='stamp', message=dict(role='assistant',content=blocks)),
+                    dict(uuid='b', parentUuid='a', type='assistant', timestamp='stamp',
+                         message=dict(role='assistant',content=blocks, stop_reason='tool_use'))]
+            path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            data = dict(kind='claude', transcript=str(path), sessionId='trip', windows=False, afterReply=True, ts='stamp', message='a:1')
+            self.assertEqual(funcs['check'](dict(data, also=[['a:0','stamp'], ['b:1','stamp'], ['a:1','old']])),
+                             {'available': [True, False, False, False]})
+            self.assertEqual(funcs['resolve'](data), 'a')
+
+    def test_agy_reply_needs_done_and_matching_native_identity(self):
+        funcs = helpers('../agents/antigravity_timing.py')
+        stamp = '2026-12-29T00:00:00Z'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'brain/trip/.system_generated/logs/transcript_full.jsonl'
+            path.parent.mkdir(parents=True)
+            records = [dict(step_index=n, type='PLANNER_RESPONSE', status='DONE', created_at=stamp, content='San Diego') for n in range(4)]
+            records[1]['tool_calls'] = [{'name':'search'}]
+            records[2]['status'] = 'RUNNING'
+            path.write_text(''.join(json.dumps(row) + '\n' for row in records))
+            funcs['fork_prefix'] = lambda session: Path(tmp) / 'prefix'
+            funcs['native_snapshot'] = lambda *_: ({n: int(funcs['record_time'](r)) for n,r in enumerate(records[:3])}, None)
+            data = dict(kind='antigravity', transcript=str(path), sessionId='trip', afterReply=True, ts=stamp, message='s0:x')
+            self.assertEqual(funcs['check'](dict(data, also=[['s1:x',stamp], ['s2:x',stamp], ['s3:x',stamp]])),
+                             {'available': [True, False, False, False]})
+            self.assertEqual(funcs['resolve'](data)[-1], 0)

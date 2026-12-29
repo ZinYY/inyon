@@ -2643,6 +2643,11 @@ pub struct ForkPoint {
     session_id: String,
     message: String,
     ts: String,
+    #[serde(default)]
+    after_reply: bool,
+    // Additional (message id, timestamp) pairs for read-only viewport checks.
+    #[serde(default)]
+    also: Vec<(String, String)>,
 }
 
 fn fork_script(kind: AgentKind) -> String {
@@ -2672,7 +2677,9 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     let kind = point.agent;
     if !matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity)
         || point.session_id.is_empty() || !is_session_id_str(Some(&point.session_id), Some(kind))
-        || point.message.is_empty() || point.message.len() > 256 || point.ts.len() > 80 {
+        || point.message.is_empty() || point.message.len() > 256 || point.ts.len() > 80
+        || (!point.also.is_empty() && !(check_only && point.after_reply))
+        || point.also.len() > 31 || point.also.iter().any(|(id, ts)| id.is_empty() || id.len() > 256 || ts.len() > 80) {
         return Err(http(400, "Invalid conversation or fork point"));
     }
     let session = point.session_id.as_str();
@@ -2693,10 +2700,19 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
         bin.trim_matches('\'').to_owned()
     };
     let input = json!({"kind":kind, "sessionId":session, "message":point.message, "ts":point.ts,
-                       "transcript":path, "dir":cwd, "title":name, "windows":on_psmux(host_id), "binary":binary, "checkOnly":check_only});
+                       "afterReply":point.after_reply, "transcript":path, "dir":cwd, "title":name,
+                       "windows":on_psmux(host_id), "binary":binary, "checkOnly":check_only});
     let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" - {}; fi; done; echo 'Python 3 is required for message forks' >&2; exit 1"#, shq(&input.to_string()));
     let timeout = if check_only { 10_000 } else { 85_000 };
-    let r = host.exec(&command, ExecOptions::input(fork_script(kind).into_bytes()).with_timeout(timeout)).await?;
+    // Keep batches off the shell command line (particularly on Windows).
+    let script = if point.also.is_empty() {
+        fork_script(kind)
+    } else {
+        let batch = json!(point.also).to_string();
+        format!("import json, sys\nsys.argv[1] = json.dumps(dict(json.loads(sys.argv[1]), also=json.loads({})))\n{}",
+            json!(batch), fork_script(kind))
+    };
+    let r = host.exec(&command, ExecOptions::input(script.into_bytes()).with_timeout(timeout)).await?;
     if r.code != 0 {
         let reason = r.stderr.jtrim();
         return Err(http(409, if reason.is_empty() { "Could not fork this conversation" } else { reason }));
@@ -2709,7 +2725,7 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     let child = match result.get("sessionId") {
         Some(Value::String(id)) if !id.is_empty() && id != session && is_session_id_str(Some(id), Some(kind)) => Some(id.as_str()),
         // Claude and AGY allocate their empty history on the first send.
-        Some(Value::Null) if kind != AgentKind::Codex => None,
+        Some(Value::Null) if !point.after_reply && kind != AgentKind::Codex => None,
         _ => return Err(http(409, "The agent did not return an independent conversation")),
     };
     let mut cmd = match &proc {

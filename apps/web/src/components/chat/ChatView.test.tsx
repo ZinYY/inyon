@@ -94,6 +94,53 @@ describe('ChatView', () => {
   const load = (items: ChatItem[], info = chatInfo({ sessionId: 'current' })) => act(() => emit({ t: 'chat.reset', key: 'box:%1', info, items, hasMore: true }))
 
   for (const agent of ['claude', 'codex', 'antigravity'] as const) {
+    for (const last of [false, true]) test(`fork a ${last ? 'final' : 'previous'} ${agent} reply with the correct unsent draft`, async () => {
+      const target = '%6' + ({ claude: '1', codex: '2', antigravity: '3' }[agent]) + Number(last)
+      const machine = (pane: string, sessionId: string) => agentPane(pane, agent, { agent: { kind: agent, pid: 1, state: 'idle', sessionId } })
+      useStore.setState({ connected: true, hosts: [host('box', { panes: [machine('%1', 'current'), machine(target, 'child')] })] })
+      const go = mock((_pane: string) => {})
+      const draft = '  Where in San Diego?\n'.repeat(80) + 'Sunset only.  '
+      const mid = item.text('Looking up a garden')
+      const first = item.text('Balboa Park')
+      const final = item.text('Sunset Cliffs')
+      const source = [item.user('San Diego?'), mid, item.user('A garden?'), item.thinking('Parks'), first, item.end(), item.user(draft), final, ...(agent === 'claude' ? [] : [item.end()])]
+      const originalObserver = globalThis.IntersectionObserver
+      globalThis.IntersectionObserver = class {
+        constructor(private cb: IntersectionObserverCallback) {}
+        observe(target: Element) { this.cb([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+        disconnect() {}
+        unobserve() {}
+      } as unknown as typeof IntersectionObserver
+      const checks = spyOn(api, 'checkReplies').mockResolvedValue({ available: [false, true, true] })
+      const fork = spyOn(api, 'forkBefore').mockResolvedValue({ pane: target, sessionId: 'child' })
+      const refresh = spyOn(api, 'refreshConversation').mockResolvedValue({
+        reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: 'child' }), items: source.slice(0, last ? 9 : 6), hasMore: false },
+        screen: { working: false, width: 80 },
+      })
+      const renderPane = (pane: string) => <ChatView key={pane} host="box" pane={pane} agent={agent} onTerminal={() => {}} onFork={go} />
+      const view = render(renderPane('%1'))
+      try {
+        load(source, chatInfo({ sessionId: 'current', agent }))
+        await flush()
+        const unavailable = await screen.findByRole('button', { name: 'Cannot fork this reply' }) as HTMLButtonElement
+        expect(unavailable.disabled).toBe(true)
+        fireEvent.click(unavailable)
+        expect(fork).not.toHaveBeenCalled()
+        expect(checks).toHaveBeenCalledTimes(1)
+        expect(checks).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: mid.uuid, ts: mid.ts, afterReply: true, also: [[first.uuid, first.ts], [final.uuid, final.ts]] })
+        const point = last ? final : first
+        fireEvent.click(screen.getAllByRole('button', { name: 'Fork after this reply' })[Number(last)])
+        expect(screen.getByText('Forking conversation…')).toBeTruthy()
+        await flush()
+        expect(fork).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: point.uuid, ts: point.ts, afterReply: true })
+        expect(go).toHaveBeenCalledWith(target)
+        expect(useStore.getState().chats['box:%1'].items).toEqual(source)
+        view.rerender(renderPane(target))
+        await flush()
+        expect(view.container.querySelector('textarea')?.value).toBe(last ? '' : draft)
+      } finally { globalThis.IntersectionObserver = originalObserver; checks.mockRestore(); fork.mockRestore(); refresh.mockRestore() }
+    })
+
     test(`fork a folded ${agent} input into an independent unsent draft`, async () => {
       const target = { claude: '%51', codex: '%52', antigravity: '%53' }[agent]
       const machine = (pane: string, sessionId: string) => agentPane(pane, agent, { agent: { kind: agent, pid: 1, state: 'idle', sessionId } })

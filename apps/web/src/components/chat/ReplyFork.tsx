@@ -1,0 +1,101 @@
+import { useEffect, useRef, useState } from 'react'
+import { GitFork, Loader2 } from 'lucide-react'
+import type { AgentKind } from '@inyon/protocol'
+import { api } from '../../lib/api.ts'
+
+export type ReplyPoint = { uuid: string; ts: string; draft: string }
+type Entry = { point: ReplyPoint; show: (allowed: boolean) => void }
+
+// One observer per conversation. Batch only nearby footers, including those
+// revealed by paging back. Don't send the reply body or draft to the server.
+export function replyChecks(host: string, pane: string, agent: AgentKind, sessionId: string) {
+  const watching = new Map<Element, Entry>()
+  const pending = new Set<Entry>()
+  let observer: IntersectionObserver | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let busy = false
+  function schedule() {
+    if (!busy && !timer && pending.size) timer = setTimeout(drain, 80)
+  }
+  async function drain() {
+    timer = undefined
+    const batch = [...pending].slice(0, 32)
+    if (!batch.length) return
+    busy = true
+    for (const entry of batch) pending.delete(entry)
+    try {
+      const [first, ...rest] = batch
+      const { available } = await api.checkReplies(host, pane, {
+        agent, sessionId, message: first.point.uuid, ts: first.point.ts,
+        afterReply: true, also: rest.map(({ point }) => [point.uuid, point.ts]),
+      })
+      batch.forEach((entry, i) => entry.show(available[i] === true))
+    } catch {
+      for (const entry of batch) entry.show(false)
+    } finally {
+      busy = false
+      schedule()
+    }
+  }
+  return (element: Element, point: ReplyPoint, show: Entry['show']) => {
+    const entry = { point, show }
+    watching.set(element, entry)
+    if (typeof IntersectionObserver === 'undefined') {
+      pending.add(entry)
+      schedule()
+    } else {
+      observer ??= new IntersectionObserver((events) => {
+        for (const event of events) {
+          const target = watching.get(event.target)
+          if (target) event.isIntersecting ? pending.add(target) : pending.delete(target)
+        }
+        schedule()
+      }, { root: element.closest('[data-chat-scroll]'), rootMargin: '320px 0px' })
+      observer.observe(element)
+    }
+    return () => {
+      watching.delete(element)
+      observer?.unobserve(element)
+      pending.delete(entry)
+      if (!watching.size) {
+        observer?.disconnect()
+        observer = undefined
+        clearTimeout(timer)
+        timer = undefined
+      }
+    }
+  }
+}
+
+export type ReplyActions = {
+  observe: ReturnType<typeof replyChecks>
+  run: (point: ReplyPoint) => void
+}
+
+export function ReplyFork({ point, actions }: { point: ReplyPoint; actions?: ReplyActions }) {
+  const ref = useRef<HTMLButtonElement>(null)
+  const [check, setCheck] = useState<{ owner: ReplyActions; allowed: boolean }>()
+  const allowed = actions && check?.owner === actions ? check.allowed : undefined
+  useEffect(() => {
+    if (!actions || !ref.current || allowed !== undefined) return
+    let active = true
+    const stop = actions.observe(ref.current, point, (value) => {
+      if (active) setCheck({ owner: actions, allowed: value })
+    })
+    return () => { active = false; stop() }
+  }, [actions, point.uuid, point.ts, allowed])
+  const checking = !!actions && allowed === undefined
+  const label = checking ? 'Checking fork…' : allowed ? 'Fork after this reply' : 'Cannot fork this reply'
+  return (
+    <button type="button" ref={ref} title={label} aria-label={label} disabled={!allowed}
+      className="inline-flex items-center justify-center rounded-md px-1.5 py-1 text-fg-3 enabled:hover:bg-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-50"
+      onClick={(event) => { event.stopPropagation(); if (allowed) actions?.run(point) }}>
+      {checking ? <Loader2 className="size-4 animate-spin" /> : (
+        <span className="relative size-4">
+          <GitFork className="size-4" />
+          {!allowed && <span aria-hidden className="absolute left-1/2 top-1/2 h-[2px] w-[19px] -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-full bg-current" />}
+        </span>
+      )}
+    </button>
+  )
+}

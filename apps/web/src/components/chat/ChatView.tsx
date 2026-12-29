@@ -1,3 +1,4 @@
+import { replyChecks, type ReplyPoint } from './ReplyFork.tsx'
 import { useMessageNavigation } from './MessageNavigation.tsx'
 import { type RefreshOptions, changeConversation, isClearing, waitForConnection, recoverConnection } from '../../lib/clearConversation.ts'
 import { readingPosition, rememberReadingPosition } from '../../lib/readingPosition.ts'
@@ -358,31 +359,37 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     return () => { visible.current = false }
   }, [key])
   const source = chat?.info?.sessionId
-  const fork = useCallback(async (item: UserItem) => {
+  const fork = useCallback(async (item: UserItem | ReplyPoint) => {
     if (!source || !agent || !onFork || !visible.current) return
     const options: RefreshOptions = { agent, allowPrompt: true }
     await changeConversation(host, pane, 'Forking conversation', async () => {
-      const target = await api.forkBefore(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts })
+      const target = await api.forkBefore(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts,
+        ...('draft' in item && { afterReply: true }) })
       if (!target.pane || target.pane === pane || target.sessionId === source) throw new Error('Could not verify the new session.')
       if (target.sessionId) options.session = target.sessionId
       return target
     }, options, {
       messageFork: true,
       onReady: (target) => {
-        seedForkDraft(chatKey(host, target), item.text)
+        seedForkDraft(chatKey(host, target), 'draft' in item ? item.draft : item.text)
         if (visible.current) onFork(target)
       },
     })
   }, [host, pane, agent, source, onFork])
 
+  const supportsFork = !!onFork && (agent === 'codex' || agent === 'claude' || agent === 'antigravity')
+  const replyActions = useMemo(() => {
+    if (!source || !agent || !supportsFork || !running || sideConversation) return
+    return { observe: replyChecks(host, pane, agent, source), run: fork }
+  }, [host, pane, agent, source, supportsFork, running, sideConversation, fork])
+
   const forkActions = useMemo(() => {
-    if (!onFork || !source || !running || waiting || sideConversation ||
-      (agent !== 'codex' && agent !== 'claude' && agent !== 'antigravity')) return
+    if (!replyActions || !source || !agent || waiting) return
     return {
       run: fork,
       check: (item: UserItem) => api.checkFork(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts }),
     }
-  }, [onFork, source, running, waiting, sideConversation, agent, fork, host, pane])
+  }, [replyActions, source, waiting, agent, fork, host, pane])
 
   const rewind = useCallback(async (text: string) => {
     const short = text.length > 60 ? `${text.slice(0, 60)}…` : text
@@ -430,7 +437,8 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
       case 'user':
         return <UserMessage row={r} />
       case 'assistant':
-        return <AssistantTurn row={r} live={working} anchorParts liveItems={r.key === mergedLiveRow ? live : undefined} />
+        return <AssistantTurn row={r} live={working} showFork={supportsFork} replyActions={waiting ? undefined : replyActions}
+          anchorParts liveItems={r.key === mergedLiveRow ? live : undefined} />
       case 'command':
         return <CommandRow row={r} />
       case 'goal':

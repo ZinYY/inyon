@@ -21,6 +21,7 @@ import type { MenuItem } from '../ui/primitives.tsx'
 import { contextMenu, copyItem, ContextMenuPopup } from '../ui/ContextMenu.tsx'
 import { Fold, useFold } from '../ui/Fold.tsx'
 import { SpecialTool, ToolGroup, TurnSettled, useArrived } from './Tools.tsx'
+import { ReplyFork, type ReplyActions } from './ReplyFork.tsx'
 import { ChatAgent, ChatHost } from './agent.ts'
 import { linkedPages, usePages } from '../../lib/pages.ts'
 import { PageRows } from '../pages/shared.tsx'
@@ -493,11 +494,15 @@ function PageCards({ text }: { text: string }) {
   return <PageRows pages={pages} className="my-3" />
 }
 
-export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, anchorParts, liveItems }: { row: Extract<Row, { type: 'assistant' }>; live: boolean; foldText?: boolean; anchorParts?: boolean; liveItems?: LiveItem[] }) {
+export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, anchorParts, liveItems, showFork, replyActions }: { showFork?: boolean; replyActions?: ReplyActions; row: Extract<Row, { type: 'assistant' }>; live: boolean; foldText?: boolean; anchorParts?: boolean; liveItems?: LiveItem[] }) {
   const text = row.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n\n')
+  // Native resume (notably Claude SDK forks) may omit the turn_duration
+  // marker. The last saved answer still gets its footer when the CLI is idle.
+  const endsInText = row.parts.at(-1)?.type === 'text'
+  const footer = !row.open || (showFork && !live && !liveItems?.length && endsInText)
   const menu = contextMenu((e) => {
     const code = (e.target as Element).closest?.('pre')?.textContent
-    return [code && copyItem('copy-code', 'Copy code', code, 'Code', <CodeIcon className="size-4" />), !row.open && !!text && copyItem('copy', 'Copy reply', text, 'Reply')]
+    return [code && copyItem('copy-code', 'Copy code', code, 'Code', <CodeIcon className="size-4" />), footer && !!text && copyItem('copy', 'Copy reply', text, 'Reply')]
   })
   // once this reply has been painted, the steps that join it afterwards come in rising
   const settled = useRef(false)
@@ -515,9 +520,10 @@ export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, 
           <ReplyParts parts={liveItems ? [...row.parts, ...liveParts(liveItems)] : row.parts} live={live && row.open} foldText={foldText} anchorParts={anchorParts} />
         </TurnSettled.Provider>
         {!row.open && text.includes('/pages/') && <PageCards text={text} />}
-        {!row.open && (
+        {footer && (
           <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-1 whitespace-nowrap text-[12px] text-fg-3 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 max-sm:opacity-100">
             {text && <CopyButton text={text} className="-ml-1.5" />}
+            {text && showFork && row.reply && <ReplyFork key={JSON.stringify([row.reply.uuid, row.reply.ts, row.open])} point={row.reply} actions={endsInText ? replyActions : undefined} />}
             <span>{messageTime(row.ts)}</span>
             {row.durationMs ? <span>· worked {duration(row.durationMs)}</span> : null}
           </div>

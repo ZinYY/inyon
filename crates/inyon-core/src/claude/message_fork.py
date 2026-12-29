@@ -67,13 +67,20 @@ def client(args, cwd):
         proc.stdout.close()
 
 
-def codex_turn(path, message, ts):
+def codex_message_id(msg, stamp):
+    if msg.get("id"):
+        return msg["id"]
+    encoded = json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode()
+    return stamp + ":message:" + hashlib.sha256(encoded).hexdigest()[:8]
+
+
+def codex_turn(path, message, ts, replies=None):
     # A fork or rewind can inherit a bounded prefix of an older segment.
     root = next(p for p in path.parents if p.name == "sessions")
     seen, bound = set(), None
     while path not in seen:
         seen.add(path)
-        active, has_prompt = None, False
+        active, has_prompt, answer = None, False, None
         with (segment(path) if path.suffix == ".zst" else path.open("rb")) as stream:
             header = stream.readline()
             if bound is not None:
@@ -86,29 +93,39 @@ def codex_turn(path, message, ts):
                     if bound < 0:
                         break
                 if b'task_started' not in line and b'turn_context' not in line and b'"user"' not in line:
-                    continue
+                    if replies is None or (b'"assistant"' not in line and b'task_complete' not in line and b'turn_aborted' not in line):
+                        continue
                 row = json.loads(line)
                 msg = row.get("payload") or {}
                 if row.get("type") == "turn_context" or msg.get("type") == "task_started":
                     if msg.get("turn_id") and active != msg["turn_id"]:
-                        active, has_prompt = msg["turn_id"], False
+                        active, has_prompt, answer = msg["turn_id"], False, None
+                if replies is not None:
+                    if row.get("type") == "event_msg" and msg.get("type") in ("task_complete", "turn_aborted"):
+                        if active and answer in replies and msg.get("type") == "task_complete" and msg.get("turn_id", active) == active:
+                            replies[answer] = active
+                        answer = None
+                    elif row.get("type") == "response_item" and msg.get("type") == "message":
+                        if msg.get("role") == "user":
+                            answer = None
+                        elif msg.get("role") == "assistant":
+                            answer = None
+                            if msg.get("phase") in (None, "final_answer"):
+                                stamp = row.get("timestamp", "")
+                                answer = (codex_message_id(msg, stamp), stamp)
+                    continue
                 if row.get("type") != "response_item" or msg.get("type") != "message" or msg.get("role") != "user":
                     continue
                 text = "".join(x.get("text", "") for x in msg.get("content", []) if isinstance(x, dict)).strip()
                 if text.startswith(("<environment_context", "<user_instructions", "<user_shell_command",
                                     "<codex_internal_context", "<send_user_message_question_reply")):
                     continue
-                if row.get("timestamp") == ts:
-                    key = msg.get("id")
-                    if not key:
-                        encoded = json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode()
-                        key = ts + ":message:" + hashlib.sha256(encoded).hexdigest()[:8]
-                    if key == message:
-                        require(active, "Turn not identified")
-                        require(not has_prompt, "Only the first input per turn")
-                        return active
+                if row.get("timestamp") == ts and codex_message_id(msg, ts) == message:
+                    require(active, "Turn not identified")
+                    require(not has_prompt, "Only the first input per turn")
+                    return active
                 has_prompt = True
-        if not base:
+        if not base or (replies is not None and all(replies.values())):
             break
         prev = str(uuid.UUID(base["thread_id"]))
         bound = int(base["end_byte_offset"])
@@ -116,6 +133,8 @@ def codex_turn(path, message, ts):
                  if f not in seen and f.name.endswith((".jsonl", ".jsonl.zst"))]
         require(len(files) == 1)
         path = files[0]
+    if replies is not None:
+        return
     raise ValueError("Cannot locate this Codex turn in the current history.")
 
 
@@ -147,8 +166,10 @@ def codex(data, turn):
                 cursor = page["nextCursor"]
         original = turns(source)
         require(any(t == turn for t in original))
-        previous = next(original, None)
-        result = rpc("thread/fork", {"threadId": source, "beforeTurnId": turn, "cwd": data["dir"],
+        after = data.get("afterReply")
+        previous = turn if after else next(original, None)
+        boundary = "lastTurnId" if after else "beforeTurnId"
+        result = rpc("thread/fork", {"threadId": source, boundary: turn, "cwd": data["dir"],
                                      "excludeTurns": True, "deferGoalContinuation": True})
         new = child_id(source, result["thread"]["id"])
         require(next(turns(new), None) == previous, "Codex could not verify the fork boundary. Update Codex and try again.")
@@ -185,12 +206,11 @@ def claude(data, parent):
     sys.exit(main(dict(data, upToMessageId=parent)))
 
 
-def agy_point(data):
+def agy_history(data):
     source = data["sessionId"]
     path = Path(data["transcript"])
-    require(path.parents[2].name == source and re.fullmatch(r"s[0-9]+", data["message"]))
+    require(path.parents[2].name == source)
     db = path.parents[4] / "conversations" / (source + ".db")
-    at = int(data["message"][1:])
     steps, fences = {}, {}
     for log in (fork_prefix(source), path):
         if not log.is_file():
@@ -204,10 +224,18 @@ def agy_point(data):
                     apply_step(steps, fences, {k:v for k,v in row.items() if k in CHAT_FIELDS})
     current = native_snapshot(db, None)
     require(current, "Antigravity history changed during the read. Please retry.")
-    records = {i:r for i,r in sorted(steps.items()) if i <= at and record_time(r) is not None
+    records = {i:r for i,r in sorted(steps.items()) if record_time(r) is not None
                and current[0].get(i) == int(record_time(r))}
+    return db, records, current
+
+
+def agy_point(data):
+    require(re.fullmatch(r"s[0-9]+", data["message"]))
+    at = int(data["message"][1:])
+    db, records, current = agy_history(data)
     target = records.pop(at, {})
     require(target.get("type") == "USER_INPUT" and target.get("created_at") == data["ts"])
+    records = {i:r for i,r in records.items() if i < at}
     users = [i for i,r in records.items() if r["type"] == "USER_INPUT"]
     if not users:
         require(not any(r["type"] == "PLANNER_RESPONSE" for r in records.values()))
@@ -243,12 +271,70 @@ def agy(data, point):
     return new
 
 
+def reply_points(data, keys):
+    # One host-side read for a viewport of buttons. Re-run for the exact
+    # selected identity on click, even if the UI already checked this point.
+    points = dict.fromkeys(keys)
+    path = Path(data["transcript"])
+    source = data["sessionId"]
+    if data["kind"] == "codex":
+        require(source in path.name)
+        codex_turn(path, None, None, points)
+    elif data["kind"] == "claude":
+        require(path.stem == source and path.parent.parent.name == "projects")
+        sdk_runtime()
+        wanted = {key.rsplit(":", 1)[0] for key, _ in keys}
+        with path.open("rb") as stream:
+            wanted.intersection_update(index(stream, windows_psmux=data["windows"])["known"])
+            stream.seek(0)
+            for line in stream:
+                if not wanted:
+                    break
+                if b'"assistant"' not in line:
+                    continue
+                row = json.loads(line)
+                uid = row.get("uuid")
+                if uid not in wanted or row.get("type") != "assistant" or row.get("isSidechain") or row.get("isMeta"):
+                    continue
+                msg = row.get("message") or {}
+                blocks = msg.get("content")
+                if not isinstance(blocks, list) or msg.get("stop_reason") in ("tool_use", "pause_turn") or msg.get("model") == "<synthetic>":
+                    continue
+                visible = [b for b in blocks if isinstance(b, dict) and b.get("type") in ("text", "thinking", "tool_use")
+                           and (b["type"] == "tool_use" or (b.get(b["type"]) or "").strip())]
+                key = (uid + ":" + str(len(visible)-1), row.get("timestamp", ""))
+                if key in points and visible and visible[-1]["type"] == "text" and not any(b["type"] == "tool_use" for b in visible):
+                    points[key] = uid
+                wanted.discard(uid)
+    elif data["kind"] == "antigravity":
+        db, records, current = agy_history(data)
+        for key in points:
+            match = re.fullmatch(r"s([0-9]+):x", key[0])
+            if not match:
+                continue
+            at = int(match[1])
+            row = records.get(at, {})
+            if (row.get("type") == "PLANNER_RESPONSE" and row.get("created_at") == key[1]
+                    and row.get("status") == "DONE" and not row.get("tool_calls") and (row.get("content") or "").strip()):
+                points[key] = (db, at + 1, records, current, at)
+    return points
+
+
 def resolve(data):
+    if data.get("afterReply"):
+        key = (data["message"], data["ts"])
+        point = reply_points(data, [key])[key]
+        require(point is not None, "Cannot fork here. Select a saved, completed reply.")
+        return point
     return {"claude": claude_point, "codex": codex_point, "antigravity": agy_point}[data["kind"]](data)
 
 
 def check(data):
     # Only read history. Never start an agent, fork a thread or write any files.
+    if data.get("afterReply"):
+        keys = [(data["message"], data["ts"])] + [tuple(k) for k in data.get("also", [])]
+        points = reply_points(data, keys)
+        return {"available": [points[k] is not None for k in keys]}
     try:
         point = resolve(data)
         if data["kind"] == "claude" and point is not None:

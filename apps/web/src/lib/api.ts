@@ -6,7 +6,7 @@ import { NoChunkedUploads, retryable, uploadChunked, UploadError, type Uploaded 
 import type { DevinSession, DevinUpdate } from './devin.ts'
 import type { RefreshOptions, RefreshedConversation } from './clearConversation.ts'
 
-type ForkPoint = { agent: AgentKind; sessionId: string; message: string; ts: string }
+type ForkPoint = { agent: AgentKind; sessionId: string; message: string; ts: string; afterReply?: boolean }
 export type ForkCheck = { canFork: boolean; reason?: string }
 
 export class ApiError extends Error {
@@ -443,6 +443,8 @@ export const api = {
   gitCommit: (host: string, pane: string, message: string) => request<{ commit: string }>('POST', `${panePath(host, pane)}/git/commit`, { message }, 70_000),
   gitPush: (host: string, pane: string) => request('POST', `${panePath(host, pane)}/git/push`, undefined, 100_000),
   /** a copy of the conversation in a new window next to this one */
+  checkReplies: (host: string, pane: string, point: ForkPoint & { afterReply: true; also: [string, string][] }) =>
+    request<{ available: boolean[] }>('POST', `${panePath(host, pane)}/fork-before/check`, point, 12_000),
   checkFork: (host: string, pane: string, point: ForkPoint) =>
     request<ForkCheck>('POST', `${panePath(host, pane)}/fork-before/check`, point, 12_000),
   forkBefore: (host: string, pane: string, point: ForkPoint) =>
