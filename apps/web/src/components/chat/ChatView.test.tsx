@@ -175,7 +175,11 @@ describe('ChatView', () => {
       const range = document.createRange()
       range.setStart(bubble.firstChild!, 0)
       range.setEnd(bubble.firstChild!, 3)
-      window.getSelection()!.addRange(range)
+      // A clipboard fallback in an earlier test can leave a detached range.
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+      expect(selection.toString()).toBe('San')
       act(() => jest.advanceTimersByTime(550))
       expect(fireEvent.contextMenu(bubble)).toBe(true)
       expect(window.getSelection()!.toString()).toBe('San')
