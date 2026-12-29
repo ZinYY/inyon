@@ -159,7 +159,7 @@ describe('ChatView', () => {
     }
   })
 
-  test('long-press opens Copy and Fork, scrolling cancels the press', () => {
+  test('long-press keeps native selection and adds whole-message actions, scrolling cancels the press', () => {
     jest.useFakeTimers()
     try {
       useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'claude', { agent: { kind: 'claude', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
@@ -170,11 +170,22 @@ describe('ChatView', () => {
       down()
       fireEvent.pointerMove(bubble, { pointerType: 'touch', clientX: 40, clientY: 70 })
       act(() => jest.advanceTimersByTime(550))
-      expect(screen.queryByRole('menu')).toBeNull()
+      expect(screen.queryByRole('toolbar', { name: 'Message actions' })).toBeNull()
       down()
+      const range = document.createRange()
+      range.setStart(bubble.firstChild!, 0)
+      range.setEnd(bubble.firstChild!, 3)
+      window.getSelection()!.addRange(range)
       act(() => jest.advanceTimersByTime(550))
-      expect(screen.getAllByRole('menuitem').map((v) => v.textContent)).toEqual(['Copy', 'Fork'])
+      expect(fireEvent.contextMenu(bubble)).toBe(true)
+      expect(window.getSelection()!.toString()).toBe('San')
+      const tools = screen.getByRole('toolbar', { name: 'Message actions' })
+      expect(Array.from(tools.querySelectorAll('button')).map((v) => v.textContent)).toEqual(['Copy', 'Fork'])
+      expect(screen.queryByRole('menu')).toBeNull()
+      fireEvent.pointerDown(document.body, { pointerType: 'touch' })
+      expect(tools.isConnected).toBe(false)
     } finally {
+      window.getSelection()!.removeAllRanges()
       fireEvent.pointerDown(document.body, { pointerType: 'mouse' })
       jest.useRealTimers()
     }

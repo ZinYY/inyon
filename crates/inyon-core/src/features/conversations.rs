@@ -200,6 +200,7 @@ pub fn codex_script(cwd: &str) -> String {
     format!(
         r#"r="${{CODEX_HOME:-$HOME/.codex}}"; s="$r/sessions"
 [ -d "$s" ] || exit 0
+if command -v python3 >/dev/null 2>&1 && python3 -c {} "$r" {}; then exit 0; fi
 p={}
 if find "$s" -maxdepth 0 -printf '' >/dev/null 2>&1; then find "$s" -name 'rollout-*.jsonl' -printf '%T@\t%p\n' 2>/dev/null
 else find "$s" -name 'rollout-*.jsonl' 2>/dev/null | while IFS= read -r f; do printf '%s\t%s\n' {} "$f"; done; fi | sort -rn | head -n 2000 | {{
@@ -213,7 +214,7 @@ while IFS='	' read -r t f; do
   n=$((n+1)); [ $n -ge 80 ] && break
 done; }}
 printf '\036@@INDEX\n'; tail -n 4000 "$r/session_index.jsonl" 2>/dev/null"#,
-        shq(&pat),
+        shq(include_str!("codex_past.py")), shq(cwd), shq(&pat),
         mtime_of("\"$f\"")
     )
 }
@@ -343,7 +344,7 @@ pub fn parse_copilot(stdout: &str, cwd: &str) -> Vec<PastConversation> {
 
 // ---------- SQLite (OpenCode, Antigravity) ----------
 
-/// Rows of a read-only query on a database on the machine: sqlite3, else Python's sqlite3.
+/// Read AGY summaries with a guarded snapshot when WAL side files are absent.
 /// `db` is shell text (it may name $HOME).
 pub async fn sqlite_rows(host: &Host, db: &str, sql: &str) -> HubResult<Vec<Value>> {
     let r = host
@@ -351,12 +352,9 @@ pub async fn sqlite_rows(host: &Host, db: &str, sql: &str) -> HubResult<Vec<Valu
             &format!(
                 r#"db={db}; Q={}
 [ -f "$db" ] || exit 0
-if command -v sqlite3 >/dev/null 2>&1 && out=$(sqlite3 -readonly -json "$db" "$Q" 2>/dev/null); then printf '%s' "$out"
-elif command -v python3 >/dev/null 2>&1; then python3 -c 'import sqlite3,json,sys
-c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True)
-c.row_factory=sqlite3.Row
-print(json.dumps([dict(r) for r in c.execute(sys.argv[2])]))' "$db" "$Q"; fi"#,
-                shq(sql)
+if command -v python3 >/dev/null 2>&1 && python3 -c {} "$db" "$Q"; then exit 0; fi
+sqlite3 -readonly -json "$db" "$Q""#,
+                shq(sql), shq(include_str!("agy_past.py"))
             ),
             ExecOptions::timeout(15_000),
         )

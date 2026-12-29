@@ -97,7 +97,9 @@ fn fixture() -> TempDir {
     file(&home, &roll(13, ""), &[meta(13, CWD, json!({ "subagent": { "thread_spawn": {} } })), msg("Subagent work")], d + 80);
     file(&home, &roll(14, ""), &[meta(14, OTHER, json!("cli")), msg("Other folder")], d + 85);
     file(&home, &roll(15, ""), &[meta(15, CWD, json!("cli")), env], d + 95);
-    file(&home, ".codex/session_index.jsonl", &[json!({ "id": id(10), "thread_name": "Dark mode" }), json!({ "id": id(10), "thread_name": "Dark mode toggle" })], d);
+    // A native fork has a name and an inherited prefix but no local prompt yet.
+    file(&home, &roll(16, ""), &[meta(16, CWD, json!("vscode"))], d + 110);
+    file(&home, ".codex/session_index.jsonl", &[json!({ "id": id(16), "thread_name": "San Diego_fork" }), json!({ "id": id(10), "thread_name": "Dark mode" }), json!({ "id": id(10), "thread_name": "Dark mode toggle" })], d);
 
     // GitHub Copilot
     let s = ".copilot/session-state";
@@ -188,7 +190,7 @@ fn codex_lists_the_folders_threads_from_its_terminal_and_editor_named_as_codex_n
         let d = day();
         assert_eq!(
             list_conversations(&convos(), Codex, CWD, LIMIT).await.unwrap(),
-            [conv(id(11), "Speed up the build", (d + 90) * 1000), conv(id(10), "Dark mode toggle", (d + 50) * 1000)]
+            [conv(id(16), "San Diego_fork", (d + 110) * 1000), conv(id(11), "Speed up the build", (d + 90) * 1000), conv(id(10), "Dark mode toggle", (d + 50) * 1000)]
         );
     });
 }

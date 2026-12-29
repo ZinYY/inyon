@@ -439,7 +439,7 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     <ChatJobs.Provider value={jobs}>
       <ReplyFont.Provider value={font}>
         <div className="flex min-h-0 flex-1 flex-col">
-          <div ref={scroller} onScroll={onScroll} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]">
+          <div data-chat-scroll ref={scroller} onScroll={onScroll} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]">
             <ConversationColumn>
               {/* a terminal-first agent has no chat for the hub to load, so nothing waits on one */}
               {!chatCapable && !running ? (

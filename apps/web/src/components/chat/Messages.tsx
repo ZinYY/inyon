@@ -13,7 +13,7 @@ import { goalStatus } from '../../lib/goal.ts'
 import { AgentSpinner } from '../ui/status.tsx'
 import { AntigravityMark, CodexMark, TileMark } from '../ui/AgentMarks.tsx'
 import { CopyButton, Markdown } from './Markdown.tsx'
-import { useLongPress } from '../../lib/longPress.ts'
+import { createPortal } from 'react-dom'
 import { contextMenu, copyItem, openContextMenu } from '../ui/ContextMenu.tsx'
 import { Fold, useFold } from '../ui/Fold.tsx'
 import { SpecialTool, ToolGroup, TurnSettled, useArrived } from './Tools.tsx'
@@ -28,16 +28,79 @@ export const ChatRewind = createContext<((text: string) => void) | undefined>(un
 
 export const ChatFork = createContext<((item: UserItem) => void) | undefined>(undefined)
 
+// The browser owns the selection and its handles. This non-modal toolbar never
+// focuses itself, changes the selection or cancels the touch/contextmenu event.
+function useMessageToolbar() {
+  const bubble = useRef<HTMLDivElement>(null)
+  const toolbar = useRef<HTMLDivElement>(null)
+  const touch = useRef(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const start = useRef<{ x: number; y: number } | null>(null)
+  const [position, place] = useState<{ top: number; right: number }>()
+  const cancel = () => {
+    clearTimeout(timer.current)
+    start.current = null
+  }
+  const show = () => {
+    const node = bubble.current
+    if (!node) return
+    const rect = node.getBoundingClientRect()
+    const viewport = node.closest('[data-chat-scroll]')?.getBoundingClientRect()
+    // Even the first prompt may sit flush with the scrollport. Float over
+    // the header in that case, keeping the first line selectable.
+    place({ top: Math.max(4, (viewport?.top ?? 0) - 48, rect.top - 48), right: Math.max(8, window.innerWidth - rect.right) })
+  }
+  const hide = () => place(undefined)
+  useEffect(() => cancel, [])
+  const open = !!position
+  useEffect(() => {
+    if (!open) return
+    const outside = (e: PointerEvent) => {
+      if (!toolbar.current?.contains(e.target as Node)) hide()
+    }
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') hide() }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape)
+    document.addEventListener('scroll', hide, true)
+    window.addEventListener('resize', hide)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape)
+      document.removeEventListener('scroll', hide, true)
+      window.removeEventListener('resize', hide)
+    }
+  }, [open])
+  return {
+    position, toolbar, hide, touch, show,
+    handlers: {
+      ref: bubble,
+      onPointerDown(e: React.PointerEvent) {
+        cancel()
+        touch.current = e.pointerType === 'touch'
+        if (!touch.current || e.isPrimary === false || (e.target as Element).closest('button,a')) return
+        start.current = { x: e.clientX, y: e.clientY }
+        timer.current = setTimeout(show, 400)
+      },
+      onPointerMove(e: React.PointerEvent) {
+        const p = start.current
+        if (p && Math.hypot(p.x - e.clientX, p.y - e.clientY) > 8) cancel()
+      },
+      onPointerUp: cancel,
+      onPointerCancel: cancel,
+    },
+  }
+}
+
 export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row, { type: 'user' }> }) {
   const { item } = row
   const rewind = useContext(ChatRewind)
   const fork = useContext(ChatFork)
-  const actions = () => [
+  const actions = (desktop = false) => [
     copyItem('copy', 'Copy', item.text, 'Message'),
     fork && { key: 'fork', label: 'Fork', icon: <GitFork className="size-4" />, onSelect: () => fork(item) },
-    rewind && { key: 'rewind', label: 'Rewind to here…', icon: <RotateCcw className="size-4" />, onSelect: () => rewind(item.text) },
+    desktop && rewind && { key: 'rewind', label: 'Rewind to here…', icon: <RotateCcw className="size-4" />, onSelect: () => rewind(item.text) },
   ]
-  const press = useLongPress((at) => openContextMenu(at, actions()))
+  const tools = useMessageToolbar()
   if (item.shell) {
     return (
       <div className="flex justify-end">
@@ -52,16 +115,19 @@ export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row
   return (
     <div className="group flex flex-col items-end">
       <div
-        {...press}
+        {...tools.handlers}
         onContextMenu={(e) => {
-          press.onContextMenu(e)
-          if (!e.defaultPrevented && !e.shiftKey && openContextMenu({ x: e.clientX, y: e.clientY }, actions())) {
+          if (tools.touch.current || (e.nativeEvent as PointerEvent).pointerType === 'touch') {
+            if (!(e.target as Element).closest('button,a')) tools.show()
+            return
+          }
+          if (!e.defaultPrevented && !e.shiftKey && openContextMenu({ x: e.clientX, y: e.clientY }, actions(true))) {
             e.preventDefault()
             e.stopPropagation()
           }
         }}
         className={clsx(
-          '[@media(pointer:coarse)]:select-none [-webkit-touch-callout:none] relative min-w-0 max-w-[88%] whitespace-pre-wrap break-words rounded-3xl bg-bubble px-4 py-2.5 text-[15px] leading-[1.55] sm:max-w-[78%]',
+          'select-text relative min-w-0 max-w-[88%] whitespace-pre-wrap break-words rounded-3xl bg-bubble px-4 py-2.5 text-[15px] leading-[1.55] sm:max-w-[78%]',
         )}
       >
         {item.images > 0 && (
@@ -72,6 +138,16 @@ export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row
         )}
         <MessageText text={item.text} />
       </div>
+      {tools.position && createPortal(
+        <div role="toolbar" aria-label="Message actions" ref={tools.toolbar} style={tools.position}
+          className="fixed z-[80] flex h-11 items-center gap-0.5 rounded-2xl border border-line bg-elev px-1 shadow-lg"
+          onMouseDown={(e) => e.preventDefault()}>
+          {actions().map((action) => action && (
+            <button key={action.key} type="button" className="flex h-10 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-fg active:bg-hover"
+              onClick={() => { tools.hide(); action.onSelect() }}>{action.icon}{action.label}</button>
+          ))}
+        </div>, document.body,
+      )}
       <div className="mt-1 flex h-6 items-center gap-1 px-1 text-[12px] text-fg-3 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 max-sm:opacity-100">
         {item.queued && <span className="mr-1">Sent while the agent was working ·</span>}
         <span>{clock(item.ts)}</span>
