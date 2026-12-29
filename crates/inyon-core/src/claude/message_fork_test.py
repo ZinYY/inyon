@@ -31,6 +31,14 @@ class MessageForkTests(unittest.TestCase):
             start = row('session_meta') + row('turn_context', turn_id='a') + prompt('first')
             path.write_bytes(start + row('turn_context', turn_id='b') + prompt('next') + prompt('steer'))
             self.assertEqual(turn(path, 'next', 'stamp'), 'b')
+            data = dict(kind='codex', sessionId=source, transcript=str(path), ts='stamp')
+            before = path.read_bytes()
+            funcs['client'] = lambda *_: self.fail('preflight started a process')
+            self.assertEqual(funcs['check'](dict(data, message='next')), {'canFork': True})
+            blocked = funcs['check'](dict(data, message='steer'))
+            self.assertFalse(blocked['canFork'])
+            self.assertIn('first input', blocked['reason'])
+            self.assertEqual(path.read_bytes(), before)
             with self.assertRaisesRegex(ValueError, 'first input'):
                 turn(path, 'steer', 'stamp')
             child = root / 'rollout-child.jsonl'
@@ -48,15 +56,19 @@ class MessageForkTests(unittest.TestCase):
                     for i,role in enumerate(['user','assistant','user','assistant'])]
             path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
             original = path.read_bytes()
-            data = dict(transcript=str(path), sessionId='trip', windows=False, message='0')
-            self.assertIsNone(funcs['claude'](data))
+            data = dict(kind='claude', transcript=str(path), sessionId='trip', windows=False, message='0')
+            self.assertIsNone(funcs['resolve'](data))
             seen = []
             funcs['main'] = lambda data: seen.append(data['upToMessageId'])
+            selected = dict(data, message='2')
+            funcs['sdk_runtime'] = lambda: None
+            self.assertEqual(funcs['check'](selected), {'canFork': True})
+            self.assertEqual(seen, [])
             with self.assertRaises(SystemExit):
-                funcs['claude'](dict(data, message='2'))
+                funcs['claude'](selected, funcs['resolve'](selected))
             self.assertEqual(seen, ['1'])
             with self.assertRaises(ValueError):
-                funcs['claude'](dict(data, message='missing'))
+                funcs['resolve'](dict(data, message='missing'))
             self.assertEqual(path.read_bytes(), original)
 
     def test_agy_rejects_reused_index(self):
@@ -67,5 +79,7 @@ class MessageForkTests(unittest.TestCase):
             path.write_text(json.dumps(dict(step_index=0, type='USER_INPUT', created_at='2026-12-29T00:00:00Z'))+'\n')
             funcs['fork_prefix'] = lambda session: Path(tmp) / 'prefix'
             funcs['native_snapshot'] = lambda *_: ({0: 42}, None)
+            data = dict(kind='antigravity', transcript=str(path), sessionId='trip', message='s0', ts='2026-12-29T00:00:00Z')
+            self.assertFalse(funcs['check'](data)['canFork'])
             with self.assertRaises(ValueError):
-                funcs['agy'](dict(transcript=str(path), sessionId='trip', message='s0', ts='2026-12-29T00:00:00Z'))
+                funcs['resolve'](data)

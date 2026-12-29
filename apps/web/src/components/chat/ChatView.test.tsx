@@ -101,6 +101,7 @@ describe('ChatView', () => {
       const go = mock((_pane: string) => {})
       const text = 'Which San Diego beach?\n'.repeat(80) + 'Sunset only.'
       const prompt = item.user(text)
+      const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: true })
       const fork = spyOn(api, 'forkBefore').mockResolvedValue({ pane: target, sessionId: 'child' })
       const refresh = spyOn(api, 'refreshConversation').mockResolvedValue({
         reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: 'child' }), items: [], hasMore: false },
@@ -112,6 +113,8 @@ describe('ChatView', () => {
         load([prompt], chatInfo({ sessionId: 'current', agent }))
         await flush()
         fireEvent.contextMenu(screen.getByText('Show more').parentElement!)
+        expect(check).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: prompt.uuid, ts: prompt.ts })
+        await flush()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Fork' }))
         await flush()
         expect(fork).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: prompt.uuid, ts: prompt.ts })
@@ -121,15 +124,54 @@ describe('ChatView', () => {
         view.rerender(renderPane(target))
         await flush()
         expect(view.container.querySelector('textarea')?.value).toBe(text)
-      } finally { fork.mockRestore(); refresh.mockRestore() }
+      } finally { check.mockRestore(); fork.mockRestore(); refresh.mockRestore() }
     })
   }
+
+  test('a late fork check cannot enable another input or start a fork', async () => {
+    const first = item.user('San Diego sunset')
+    const steer = item.user('San Diego sunset')
+    let resolve!: (result: { canFork: boolean }) => void
+    const check = spyOn(api, 'checkFork')
+      .mockImplementationOnce(() => new Promise((done) => { resolve = done }))
+      .mockResolvedValueOnce({ canFork: false, reason: 'First input only' })
+      .mockRejectedValueOnce(new Error('Offline'))
+    const run = spyOn(api, 'forkBefore').mockRejectedValue(new Error('Unexpected fork'))
+    try {
+      useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'codex', { agent: { kind: 'codex', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
+      render(<><ChatView host="box" pane="%1" agent="codex" onTerminal={() => {}} onFork={() => {}} /><ContextMenuHost /></>)
+      load([first, steer], chatInfo({ sessionId: 'current', agent: 'codex' }))
+      const [one, two] = screen.getAllByText('San Diego sunset')
+      expect(check).not.toHaveBeenCalled()
+      fireEvent.contextMenu(one)
+      const disabled = (name: RegExp) => screen.getByRole('menuitem', { name }) as HTMLButtonElement
+      expect(disabled(/Checking/).disabled).toBe(true)
+      expect(disabled(/^Copy$/).disabled).toBe(false)
+      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.contextMenu(two)
+      await flush()
+      expect(check.mock.calls.map((args) => args[2].message)).toEqual([first.uuid, steer.uuid])
+      resolve({ canFork: true })
+      await flush()
+      expect(disabled(/Cannot fork/).disabled).toBe(true)
+      expect(screen.getByText('First input only')).toBeTruthy()
+      fireEvent.click(disabled(/Cannot fork/))
+      expect(run).not.toHaveBeenCalled()
+      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.contextMenu(one)
+      await flush()
+      expect(disabled(/Cannot fork/).disabled).toBe(true)
+      expect(screen.getByText(/Reopen to retry/)).toBeTruthy()
+      expect(useStore.getState().chats['box:%1'].clearing).toBeUndefined()
+    } finally { check.mockRestore(); run.mockRestore() }
+  })
 
   test('Copy uses the whole folded prompt and a stale fork never switches the source', async () => {
     const secure = Object.getOwnPropertyDescriptor(window, 'isSecureContext')
     const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const writeText = mock(async (_text: string) => {})
     const go = mock(() => {})
+    const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: true })
     const fork = spyOn(api, 'forkBefore').mockRejectedValue(new Error('The conversation changed.'))
     const text = 'San Diego weather and beaches\n'.repeat(200) + 'End of the prompt.'
     const prompt = item.user(text)
@@ -141,6 +183,7 @@ describe('ChatView', () => {
       load([prompt])
       const click = async (name: string) => {
         fireEvent.contextMenu(screen.getByText('Show more').parentElement!)
+        if (name === 'Fork') await flush()
         fireEvent.click(screen.getByRole('menuitem', { name }))
         await flush()
       }
@@ -151,6 +194,7 @@ describe('ChatView', () => {
       expect(useStore.getState().chats['box:%1'].clearing).toBeUndefined()
       expect(useStore.getState().chats['box:%1'].items).toEqual([prompt])
     } finally {
+      check.mockRestore()
       fork.mockRestore()
       if (secure) Object.defineProperty(window, 'isSecureContext', secure)
       else Reflect.deleteProperty(window, 'isSecureContext')
@@ -159,7 +203,8 @@ describe('ChatView', () => {
     }
   })
 
-  test('long-press keeps native selection and adds whole-message actions, scrolling cancels the press', () => {
+  test('long-press keeps native selection and adds whole-message actions, scrolling cancels the press', async () => {
+    const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: false, reason: 'First input only' })
     jest.useFakeTimers()
     try {
       useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'claude', { agent: { kind: 'claude', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
@@ -171,6 +216,7 @@ describe('ChatView', () => {
       fireEvent.pointerMove(bubble, { pointerType: 'touch', clientX: 40, clientY: 70 })
       act(() => jest.advanceTimersByTime(550))
       expect(screen.queryByRole('toolbar', { name: 'Message actions' })).toBeNull()
+      expect(check).not.toHaveBeenCalled()
       down()
       const range = document.createRange()
       range.setStart(bubble.firstChild!, 0)
@@ -184,11 +230,15 @@ describe('ChatView', () => {
       expect(fireEvent.contextMenu(bubble)).toBe(true)
       expect(window.getSelection()!.toString()).toBe('San')
       const tools = screen.getByRole('toolbar', { name: 'Message actions' })
-      expect(Array.from(tools.querySelectorAll('button')).map((v) => v.textContent)).toEqual(['Copy', 'Fork'])
+      await flush()
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(Array.from(tools.querySelectorAll('button')).map((v) => [v.textContent, v.disabled])).toEqual([['Copy', false], ['Cannot fork', true]])
+      expect(window.getSelection()!.toString()).toBe('San')
       expect(screen.queryByRole('menu')).toBeNull()
       fireEvent.pointerDown(document.body, { pointerType: 'touch' })
       expect(tools.isConnected).toBe(false)
     } finally {
+      check.mockRestore()
       window.getSelection()!.removeAllRanges()
       fireEvent.pointerDown(document.body, { pointerType: 'mouse' })
       jest.useRealTimers()

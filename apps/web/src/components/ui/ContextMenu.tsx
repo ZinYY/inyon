@@ -141,7 +141,6 @@ export function fallbackMenu(target: EventTarget | null): MenuItems {
 /** The one place right-click menus show. Mounted once, around everything. */
 export function ContextMenuHost() {
   const [open, setOpen] = useState<Open>()
-  useBackCloses(!!open, () => setOpen(undefined))
   useEffect(() => {
     show = setOpen
     const down = (e: PointerEvent) => void (pointer = e.pointerType)
@@ -166,7 +165,12 @@ export function ContextMenuHost() {
       document.removeEventListener('contextmenu', fallback)
     }
   }, [])
-  if (!open) return null
+  return open ? <ContextMenuPopup open={open} onClose={() => setOpen(undefined)} /> : null
+}
+
+/** Also used by message menus whose items update while the popup is open. */
+export function ContextMenuPopup({ open, onClose }: { open: Open; onClose: () => void }) {
+  useBackCloses(true, onClose)
   return (
     <MenuPopup
       key={`${open.x},${open.y}`}
@@ -175,11 +179,11 @@ export function ContextMenuHost() {
       header={open.header}
       width={240}
       gap={2}
-      onClose={() => setOpen(undefined)}
+      onClose={onClose}
       onOutsideContextMenu={(e) => {
         // right-clicking something else while a menu is open opens that thing's menu instead
         const { clientX: x, clientY: y } = e
-        setOpen(undefined)
+        onClose()
         requestAnimationFrame(() => document.elementFromPoint(x, y)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y })))
       }}
     />

@@ -14,7 +14,9 @@ import { AgentSpinner } from '../ui/status.tsx'
 import { AntigravityMark, CodexMark, TileMark } from '../ui/AgentMarks.tsx'
 import { CopyButton, Markdown } from './Markdown.tsx'
 import { createPortal } from 'react-dom'
-import { contextMenu, copyItem, openContextMenu } from '../ui/ContextMenu.tsx'
+import type { ForkCheck } from '../../lib/api.ts'
+import type { MenuItem } from '../ui/primitives.tsx'
+import { contextMenu, copyItem, ContextMenuPopup } from '../ui/ContextMenu.tsx'
 import { Fold, useFold } from '../ui/Fold.tsx'
 import { SpecialTool, ToolGroup, TurnSettled, useArrived } from './Tools.tsx'
 import { ChatAgent, ChatHost } from './agent.ts'
@@ -26,7 +28,10 @@ export { ChatAgent }
 /** Rewinds the conversation to just before a message, when the agent can (Codex). */
 export const ChatRewind = createContext<((text: string) => void) | undefined>(undefined)
 
-export const ChatFork = createContext<((item: UserItem) => void) | undefined>(undefined)
+export const ChatFork = createContext<{
+  check: (item: UserItem) => Promise<ForkCheck>
+  run: (item: UserItem) => void
+} | undefined>(undefined)
 
 // The browser owns the selection and its handles. This non-modal toolbar never
 // focuses itself, changes the selection or cancels the touch/contextmenu event.
@@ -91,15 +96,52 @@ function useMessageToolbar() {
   }
 }
 
+// Mount only for the open menu. A late result cannot enable a different prompt,
+// even if both messages have identical text or the same step index after rewind.
+function MessageActions({ item, desktop, close, tools }: {
+  item: UserItem; desktop?: { x: number; y: number }; close: () => void; tools: ReturnType<typeof useMessageToolbar>
+}) {
+  const fork = useContext(ChatFork)
+  const rewind = useContext(ChatRewind)
+  const [checked, setChecked] = useState<{ owner: typeof fork; result: ForkCheck }>()
+  useEffect(() => {
+    if (!fork) return
+    let active = true
+    void fork.check(item).then(
+      (result) => { if (active) setChecked({ owner: fork, result }) },
+      () => { if (active) setChecked({ owner: fork, result: { canFork: false, reason: 'Check failed. Reopen to retry.' } }) },
+    )
+    return () => { active = false }
+  }, [fork, item.uuid, item.ts])
+  const result = checked && checked.owner === fork ? checked.result : undefined
+  const items: MenuItem[] = [copyItem('copy', 'Copy', item.text, 'Message')]
+  if (fork) items.push({
+    key: 'fork', label: !result ? 'Checking fork…' : result.canFork ? 'Fork' : 'Cannot fork',
+    hint: result?.reason, disabled: !result?.canFork,
+    icon: !result ? <Loader2 className="size-4 animate-spin" /> : <GitFork className="size-4" />,
+    onSelect: () => { if (result?.canFork) fork.run(item) },
+  })
+  if (desktop) {
+    if (rewind) items.push({ key: 'rewind', label: 'Rewind to here…', icon: <RotateCcw className="size-4" />, onSelect: () => rewind(item.text) })
+    return <ContextMenuPopup open={{ ...desktop, items }} onClose={close} />
+  }
+  return createPortal(
+    <div role="toolbar" aria-label="Message actions" ref={tools.toolbar} style={tools.position}
+      className="fixed z-[80] flex h-11 items-center gap-0.5 rounded-2xl border border-line bg-elev px-1 shadow-lg"
+      onMouseDown={(e) => e.preventDefault()}>
+      {items.map((action) => (
+        <button key={action.key} type="button" disabled={action.disabled} title={typeof action.hint === 'string' ? action.hint : undefined}
+          className="flex h-10 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-fg enabled:active:bg-hover disabled:cursor-default disabled:opacity-50"
+          onClick={() => { close(); action.onSelect() }}>{action.icon}{action.label}</button>
+      ))}
+    </div>, document.body,
+  )
+}
+
 export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row, { type: 'user' }> }) {
   const { item } = row
   const rewind = useContext(ChatRewind)
-  const fork = useContext(ChatFork)
-  const actions = (desktop = false) => [
-    copyItem('copy', 'Copy', item.text, 'Message'),
-    fork && { key: 'fork', label: 'Fork', icon: <GitFork className="size-4" />, onSelect: () => fork(item) },
-    desktop && rewind && { key: 'rewind', label: 'Rewind to here…', icon: <RotateCcw className="size-4" />, onSelect: () => rewind(item.text) },
-  ]
+  const [desktop, setDesktop] = useState<{ x: number; y: number }>()
   const tools = useMessageToolbar()
   if (item.shell) {
     return (
@@ -121,7 +163,8 @@ export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row
             if (!(e.target as Element).closest('button,a')) tools.show()
             return
           }
-          if (!e.defaultPrevented && !e.shiftKey && openContextMenu({ x: e.clientX, y: e.clientY }, actions(true))) {
+          if (!e.defaultPrevented && !e.shiftKey) {
+            setDesktop({ x: e.clientX, y: e.clientY })
             e.preventDefault()
             e.stopPropagation()
           }
@@ -138,15 +181,9 @@ export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row
         )}
         <MessageText text={item.text} />
       </div>
-      {tools.position && createPortal(
-        <div role="toolbar" aria-label="Message actions" ref={tools.toolbar} style={tools.position}
-          className="fixed z-[80] flex h-11 items-center gap-0.5 rounded-2xl border border-line bg-elev px-1 shadow-lg"
-          onMouseDown={(e) => e.preventDefault()}>
-          {actions().map((action) => action && (
-            <button key={action.key} type="button" className="flex h-10 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-fg active:bg-hover"
-              onClick={() => { tools.hide(); action.onSelect() }}>{action.icon}{action.label}</button>
-          ))}
-        </div>, document.body,
+      {(desktop || tools.position) && (
+        <MessageActions key={JSON.stringify([item.uuid, item.ts])} item={item} desktop={desktop} tools={tools}
+          close={() => { setDesktop(undefined); tools.hide() }} />
       )}
       <div className="mt-1 flex h-6 items-center gap-1 px-1 text-[12px] text-fg-3 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 max-sm:opacity-100">
         {item.queued && <span className="mr-1">Sent while the agent was working ·</span>}

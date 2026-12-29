@@ -375,6 +375,15 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     })
   }, [host, pane, agent, source, onFork])
 
+  const forkActions = useMemo(() => {
+    if (!onFork || !source || !running || waiting || sideConversation ||
+      (agent !== 'codex' && agent !== 'claude' && agent !== 'antigravity')) return
+    return {
+      run: fork,
+      check: (item: UserItem) => api.checkFork(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts }),
+    }
+  }, [onFork, source, running, waiting, sideConversation, agent, fork, host, pane])
+
   const rewind = useCallback(async (text: string) => {
     const short = text.length > 60 ? `${text.slice(0, 60)}…` : text
     if (!(await confirmAction({ title: 'Rewind the conversation?', body: `Codex forgets "${short}" and everything after it.`, yes: 'Rewind', danger: true }))) return
@@ -434,7 +443,7 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
   return (
     <ChatAgent.Provider value={agent}>
     <ChatHost.Provider value={host}>
-    <ChatFork.Provider value={onFork && source && running && !waiting && !sideConversation && (agent === 'codex' || agent === 'claude' || agent === 'antigravity') ? fork : undefined}>
+    <ChatFork.Provider value={forkActions}>
     <ChatRewind.Provider value={agent === 'codex' && running && !working && !waiting ? rewind : undefined}>
     <ChatJobs.Provider value={jobs}>
       <ReplyFont.Provider value={font}>

@@ -37,12 +37,19 @@ def node_binary():
     return next((p for p in candidates if p and Path(p).is_file()), None)
 
 
-def main(data=None):
+def sdk_runtime():
     node = node_binary()
     root = Path.home() / '.inyon/claude-sdk'
     package = root / 'node_modules/@anthropic-ai/claude-agent-sdk/package.json'
     if not node or not package.is_file():
         raise ValueError('Claude forks need Node.js and the official Claude Agent SDK on this machine. Run scripts/install-claude-sdk.py from the Inyon repository.')
+    if json.loads(package.read_text(encoding='utf-8')).get('version') != SDK_VERSION:
+        raise ValueError('Update the Claude Agent SDK on this machine.')
+    return node, root
+
+
+def main(data=None):
+    node, root = sdk_runtime()
     if data is None:
         data = json.loads(sys.argv[1])
     transcript = Path(data['transcript'])

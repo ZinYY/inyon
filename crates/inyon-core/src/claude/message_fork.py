@@ -104,7 +104,8 @@ def codex_turn(path, message, ts):
                         encoded = json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode()
                         key = ts + ":message:" + hashlib.sha256(encoded).hexdigest()[:8]
                     if key == message:
-                        require(active and not has_prompt, "Codex can only fork before the first input of a turn.")
+                        require(active, "Turn not identified")
+                        require(not has_prompt, "Only the first input per turn")
                         return active
                 has_prompt = True
         if not base:
@@ -118,11 +119,16 @@ def codex_turn(path, message, ts):
     raise ValueError("Cannot locate this Codex turn in the current history.")
 
 
-def codex(data):
+def codex_point(data):
     source = data["sessionId"]
     path = Path(data["transcript"])
     require(source in path.name)
-    turn = codex_turn(path, data["message"], data["ts"])
+    return codex_turn(path, data["message"], data["ts"])
+
+
+def codex(data, turn):
+    source = data["sessionId"]
+    path = Path(data["transcript"])
     env_home = next(p.parent for p in path.parents if p.name == "sessions")
     os.environ["CODEX_HOME"] = str(env_home)
     with client([data["binary"], "app-server", "--listen", "stdio://"], data["dir"]) as rpc:
@@ -150,7 +156,7 @@ def codex(data):
         return new
 
 
-def claude(data):
+def claude_point(data):
     path = Path(data["transcript"])
     require(path.stem == data["sessionId"] and path.parent.parent.name == "projects")
     message = data["message"]
@@ -168,13 +174,18 @@ def claude(data):
                 if parent is None:
                     return None
                 require(parent in branch["known"], "Claude has not saved the previous reply yet.")
-                data["upToMessageId"] = parent
-                # The SDK persists a new independent session including the parent.
-                sys.exit(main(data))
+                return parent
     raise ValueError("Cannot find the selected Claude prompt.")
 
 
-def agy(data):
+def claude(data, parent):
+    if parent is None:
+        return None
+    # The SDK persists a new independent session including the parent.
+    sys.exit(main(dict(data, upToMessageId=parent)))
+
+
+def agy_point(data):
     source = data["sessionId"]
     path = Path(data["transcript"])
     require(path.parents[2].name == source and re.fullmatch(r"s[0-9]+", data["message"]))
@@ -203,14 +214,22 @@ def agy(data):
         return None
     responses = [i for i,r in records.items() if i > users[-1] and r["type"] == "PLANNER_RESPONSE"]
     require(responses, "Antigravity has no completed reply before this message.")
+    return db, at, records, current, responses[-1]
+
+
+def agy(data, point):
+    if point is None:
+        return None
+    source = data["sessionId"]
+    db, at, records, current, reply = point
     with client([data["binary"], "acp", "--stdio"], data["dir"]) as rpc:
         init = rpc("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
         require("fork" in init["agentCapabilities"].get("sessionCapabilities", {}), "Update Antigravity to support native forks.")
         result = rpc("session/fork", {"sessionId": source, "cwd": data["dir"], "mcpServers": [],
-                     "_meta": {"jetbrains": {"air": {"fork": {"messageId": "step-" + str(responses[-1])}}}}})
+                     "_meta": {"jetbrains": {"air": {"fork": {"messageId": "step-" + str(reply)}}}}})
         new = child_id(source, result["sessionId"])
     child = native_snapshot(db.with_name(new + ".db"), None)
-    require(child and responses[-1] in child[0] and max(child[0]) < at and
+    require(child and reply in child[0] and max(child[0]) < at and
             all(current[0].get(i) == stamp for i, stamp in child[0].items()),
             "Antigravity did not confirm the requested boundary. Please update the CLI.")
     # ACP copies the native DB, but not the inherited diagnostic transcript.
@@ -224,11 +243,30 @@ def agy(data):
     return new
 
 
+def resolve(data):
+    return {"claude": claude_point, "codex": codex_point, "antigravity": agy_point}[data["kind"]](data)
+
+
+def check(data):
+    # Only read history. Never start an agent, fork a thread or write any files.
+    try:
+        point = resolve(data)
+        if data["kind"] == "claude" and point is not None:
+            sdk_runtime()
+        return {"canFork": True}
+    except ValueError as error:
+        return {"canFork": False, "reason": str(error)[:160]}
+
+
 if __name__ == "__main__":
     try:
         data = json.loads(sys.argv[1])
-        result = {"claude": claude, "codex": codex, "antigravity": agy}[data["kind"]](data)
-        print(json.dumps({"sessionId": result}))
+        if data.get("checkOnly"):
+            print(json.dumps(check(data)))
+        else:
+            point = resolve(data)
+            result = {"claude": claude, "codex": codex, "antigravity": agy}[data["kind"]](data, point)
+            print(json.dumps({"sessionId": result}))
     except Exception as error:
         print(str(error)[:320], file=sys.stderr)
         sys.exit(1)

@@ -2659,6 +2659,14 @@ fn fork_script(kind: AgentKind) -> String {
 /// Resolve the point against the live pane, then fork via the agent's own API.
 /// No prompt text, working directory, executable or transcript path comes from the browser.
 pub async fn fork_before(host_id: &str, pane_id: &str, point: ForkPoint) -> HubResult<Value> {
+    message_fork(host_id, pane_id, point, false).await
+}
+
+pub async fn check_fork(host_id: &str, pane_id: &str, point: ForkPoint) -> HubResult<Value> {
+    message_fork(host_id, pane_id, point, true).await
+}
+
+async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only: bool) -> HubResult<Value> {
     require_tmux_management(host_id)?;
     let (host, found) = agent_pane(host_id, pane_id)?;
     let kind = point.agent;
@@ -2678,21 +2686,26 @@ pub async fn fork_before(host_id: &str, pane_id: &str, point: ForkPoint) -> HubR
     let pid = proc.as_ref().map(|p| p.pid);
     let cwd = proc.as_ref().and_then(|p| p.cwd.clone()).unwrap_or_else(|| found.pane.cwd.clone());
     let name = format!("{}_fork", found.session.name);
-    let bin = active_bin(&host, kind, pid).await?;
+    let bin = if check_only { String::new() } else { active_bin(&host, kind, pid).await? };
     let binary = if let Some(exe) = bin.strip_prefix("& '").and_then(|s| s.strip_suffix('\'')) {
         exe.replace("''", "'")
     } else {
         bin.trim_matches('\'').to_owned()
     };
     let input = json!({"kind":kind, "sessionId":session, "message":point.message, "ts":point.ts,
-                       "transcript":path, "dir":cwd, "title":name, "windows":on_psmux(host_id), "binary":binary});
+                       "transcript":path, "dir":cwd, "title":name, "windows":on_psmux(host_id), "binary":binary, "checkOnly":check_only});
     let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" - {}; fi; done; echo 'Python 3 is required for message forks' >&2; exit 1"#, shq(&input.to_string()));
-    let r = host.exec(&command, ExecOptions::input(fork_script(kind).into_bytes()).with_timeout(85_000)).await?;
+    let timeout = if check_only { 10_000 } else { 85_000 };
+    let r = host.exec(&command, ExecOptions::input(fork_script(kind).into_bytes()).with_timeout(timeout)).await?;
     if r.code != 0 {
         let reason = r.stderr.jtrim();
         return Err(http(409, if reason.is_empty() { "Could not fork this conversation" } else { reason }));
     }
     let result = serde_json::from_str::<Value>(&r.stdout).map_err(|_| http(409, "Could not verify the new conversation"))?;
+    // Checking a menu can never reach launch, even on malformed helper output.
+    if check_only {
+        return Ok(result);
+    }
     let child = match result.get("sessionId") {
         Some(Value::String(id)) if !id.is_empty() && id != session && is_session_id_str(Some(id), Some(kind)) => Some(id.as_str()),
         // Claude and AGY allocate their empty history on the first send.
