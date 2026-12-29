@@ -276,6 +276,68 @@ describe('ChatView', () => {
     expect(screen.getByRole('textbox')).toBeTruthy()
   })
 
+  test('previous prompt keeps the double-tap destination across a tool-only page', async () => {
+    useStore.setState({ connected: true, hosts: [host('box')] })
+    const sent = spyOn(socket, 'send').mockImplementation(() => {})
+    const earlier = item.user('Where to walk in San Diego?')
+    const tools = [item.tool('park', 'Read', { file_path: 'balboa-park.md' }), item.result('park', 'Balboa Park')]
+    const { container } = render(view())
+    load([item.user('Where to walk in San Diego?'), item.user('pwd', { shell: true }), item.text('By the harbor.')])
+    await flush()
+    const scroller = container.querySelector<HTMLElement>('.overflow-y-auto')!
+    Object.defineProperties(scroller, {
+      scrollHeight: { value: 2000 }, clientHeight: { value: 500 },
+      scrollTop: { value: 1500, writable: true, configurable: true },
+    })
+    const prompts = () => [...container.querySelectorAll<HTMLElement>('[data-user-message]')]
+    expect(prompts()).toHaveLength(1)
+    const at = (row: HTMLElement, y: number) => {
+      row.getBoundingClientRect = () => new DOMRect(0, y - scroller.scrollTop, 200, 48)
+    }
+    at(prompts()[0], 1000)
+    const up = () => screen.getByLabelText('Previous user message')
+    const frame = () => act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)) })
+    const motion = spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
+    try {
+      fireEvent.click(up())
+      fireEvent.click(up())
+      expect(up().hasAttribute('disabled')).toBe(true)
+      act(() => emit({ t: 'chat.more', key: 'box:%1', items: tools, hasMore: true }))
+      await frame()
+      expect(sent.mock.calls.filter(([m]) => m.t === 'chat.more')).toHaveLength(2)
+      act(() => emit({ t: 'chat.more', key: 'box:%1', items: [earlier], hasMore: false }))
+      at(prompts()[0], 400)
+      await frame()
+      await frame()
+      expect(scroller.scrollTop).toBe(388)
+      expect(screen.queryByLabelText('Previous user message')).toBeNull()
+    } finally {
+      motion.mockRestore()
+      sent.mockRestore()
+    }
+  })
+
+  test('manual input cancels a pending previous prompt search and empty replies never loop', async () => {
+    useStore.setState({ connected: true, hosts: [host('box')] })
+    const sent = spyOn(socket, 'send').mockImplementation(() => {})
+    const earlier = item.text('Balboa Park')
+    const { container } = render(view())
+    load([item.text('San Diego Bay')])
+    await flush()
+    const up = screen.getByLabelText('Previous user message')
+    fireEvent.click(up)
+    fireEvent.wheel(container.querySelector('.overflow-y-auto')!, { deltaY: 100 })
+    act(() => emit({ t: 'chat.more', key: 'box:%1', items: [earlier], hasMore: true }))
+    await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)) })
+    expect(sent.mock.calls.filter(([m]) => m.t === 'chat.more')).toHaveLength(1)
+    fireEvent.click(up)
+    act(() => emit({ t: 'chat.more', key: 'box:%1', items: [], hasMore: true }))
+    await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)) })
+    expect(up.hasAttribute('disabled')).toBe(false)
+    expect(sent.mock.calls.filter(([m]) => m.t === 'chat.more')).toHaveLength(2)
+    sent.mockRestore()
+  })
+
   test('scrolling up near the top loads earlier messages by itself', async () => {
     useStore.setState({ connected: true, hosts: [host('box')] })
     const sent = spyOn(socket, 'send').mockImplementation(() => {})

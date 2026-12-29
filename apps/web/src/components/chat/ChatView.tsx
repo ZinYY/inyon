@@ -1,3 +1,4 @@
+import { usePreviousMessage } from './PreviousMessage.tsx'
 import { changeConversation, isClearing, waitForConnection, recoverConnection } from '../../lib/clearConversation.ts'
 import { readingPosition, rememberReadingPosition } from '../../lib/readingPosition.ts'
 import { ClearingConversation, ConversationWait } from './ClearingConversation.tsx'
@@ -186,10 +187,10 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
     const el = scroller.current
     if (!el) return
     const away = el.scrollHeight - el.scrollTop - el.clientHeight
-    if (away < 24 && !waiting) stick.current = true
+    if (away < 24 && !waiting && !previous.active.current) stick.current = true
     else if (el.scrollTop < lastTop.current - 2 && Date.now() - inputAt.current < 1200) stick.current = false
     // scrolling up towards the top fetches earlier messages before the reader gets there
-    if (!stick.current && el.scrollTop < lastTop.current && el.scrollTop < Math.max(400, el.clientHeight)) more.current()
+    if (!previous.active.current && !stick.current && el.scrollTop < lastTop.current && el.scrollTop < Math.max(400, el.clientHeight)) more.current()
     lastTop.current = el.scrollTop
     setAtBottom(away < 80)
     saveAnchor()
@@ -207,6 +208,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
     const el = scroller.current
     if (!el) return
     if (stick.current) return toBottom()
+    if (previous.target.current) return
     const parts = new Map([...list.current?.querySelectorAll<HTMLElement>('[data-chat-anchor]') ?? []].map((part) => [part.dataset.chatAnchor, part]))
     const a = anchor.current.find((x) => parts.has(x.id))
     if (a) {
@@ -224,7 +226,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
     const ids = new Set(stored.map((p) => p.id))
     const fresh = sentIds.current && [...ids].some((id) => !sentIds.current!.has(id))
     sentIds.current = ids
-    if (fresh) stick.current = true
+    if (fresh) { previous.cancel(); stick.current = true }
   }, [stored])
 
   useLayoutEffect(() => {
@@ -320,6 +322,11 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
     socket.send({ t: 'chat.more', host, pane, before: first.seq })
   }
   more.current = loadMore
+  const previous = usePreviousMessage({
+    scroll: scroller, list, follow: stick, session: JSON.stringify([key, chat?.info?.sessionId]),
+    enabled: chatCapable && !!chat?.loaded && !clearing && connected && !switching && !identifying,
+    loading: loadingMore, first: firstSeq, hasMore: !!chat?.hasMore, loadMore, saveAnchor,
+  })
 
   /** `auto`: the resend when the connection is back, which is a retry already: one go, and if it fails too the message waits for a tap */
   const retry = async (id: string, text: string, auto = false) => {
@@ -445,7 +452,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
                   )}
                   <div ref={list} className="space-y-5">
                     {rows.map((r) => (
-                      <div key={r.key} data-chat-anchor={r.type === 'assistant' ? undefined : r.type === 'user' ? r.item.uuid : r.key} className={arriving.get(r.key) && !waiting ? 'animate-slide-up' : undefined}>{rowView(r)}</div>
+                      <div key={r.key} data-user-message={r.type === 'user' && !r.item.shell ? r.item.uuid : undefined} data-chat-anchor={r.type === 'assistant' ? undefined : r.type === 'user' ? r.item.uuid : r.key} className={arriving.get(r.key) && !waiting ? 'animate-slide-up' : undefined}>{rowView(r)}</div>
                     ))}
                     {pending.map((p) => (
                       <div key={p.id} inert={waiting} className={arriving.get(`p${p.id}`) ? 'animate-slide-up' : undefined}>
@@ -501,6 +508,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
           </div>
 
           <div className="relative flex min-h-0 flex-col">
+            {previous.button}
             {/* always there, so it can rise in from the composer and sink back out instead of appearing and vanishing */}
             <button
               type="button"
@@ -508,6 +516,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
               aria-hidden={atBottom}
               onClick={() => {
                 // straight there in one tap: a glide is slow over a long chat and new output cuts it short
+                previous.cancel()
                 stick.current = true
                 toBottom()
               }}
