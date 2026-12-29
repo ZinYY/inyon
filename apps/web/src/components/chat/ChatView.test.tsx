@@ -317,6 +317,52 @@ describe('ChatView', () => {
     }
   })
 
+  test('an old bookmark with only a device snapshot does not page a missing pane', async () => {
+    useStore.setState({ connected: true, hosts: [host('box', { panes: [] })] })
+    render(view())
+    load([item.text('San Diego Bay')])
+    act(() => patchChat('box:%1', () => ({ stale: true })))
+    await flush()
+    expect(screen.queryByText('Earlier messages')).toBeNull()
+    expect(screen.queryByLabelText('Previous user message')).toBeNull()
+    expect(screen.getByText('San Diego Bay')).toBeTruthy()
+  })
+
+  test('down advances through prompts then returns to the natural bottom after a short last reply', async () => {
+    useStore.setState({ connected: true, hosts: [host('box')] })
+    const { container } = render(view())
+    load([item.user('San Diego?'), item.text('Harbor.'), item.user('Sunset?'), item.text('Yes.'), item.user('Tonight?'), item.text('Yes.')])
+    await flush()
+    const el = container.querySelector<HTMLElement>('.overflow-y-auto')!
+    Object.defineProperties(el, {
+      scrollHeight: { get: () => 2000 + (parseInt(el.style.paddingBottom) || 0) }, clientHeight: { value: 500 },
+      scrollTop: { value: 388, writable: true, configurable: true },
+    })
+    el.firstElementChild!.getBoundingClientRect = () => new DOMRect(0, -el.scrollTop, 320, 2000)
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-user-message]')]
+    rows.forEach((row, i) => {
+      row.getBoundingClientRect = () => new DOMRect(0, 400 + i * 700 - el.scrollTop, 200, 48)
+    })
+    fireEvent.scroll(el)
+    const motion = spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
+    const bottom = spyOn(el, 'scrollTo')
+    try {
+      for (const top of [1088, 1788]) {
+        fireEvent.click(screen.getByLabelText('Next user message'))
+        await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)) })
+        fireEvent.scroll(el)
+        expect(el.scrollTop).toBe(top)
+      }
+      expect(el.style.paddingBottom).toBe('288px')
+      fireEvent.click(screen.getByLabelText('Jump to latest'))
+      expect(el.style.paddingBottom).toBe('')
+      expect(bottom).toHaveBeenCalledWith({ top: 2000, behavior: 'auto' })
+    } finally {
+      bottom.mockRestore()
+      motion.mockRestore()
+    }
+  })
+
   test('manual input cancels a pending previous prompt search and empty replies never loop', async () => {
     useStore.setState({ connected: true, hosts: [host('box')] })
     const sent = spyOn(socket, 'send').mockImplementation(() => {})

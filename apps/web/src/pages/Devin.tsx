@@ -1,4 +1,4 @@
-import { usePreviousMessage } from '../components/chat/PreviousMessage.tsx'
+import { useMessageNavigation } from '../components/chat/MessageNavigation.tsx'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowDown, ChevronLeft, History, MessageSquare, SquareTerminal } from 'lucide-react'
@@ -135,8 +135,8 @@ function DevinChat({ host, sid }: { host: string; sid: string }) {
   const settle = () => {
     const el = scroll.current
     if (!el) return
-    if (follows.current) el.scrollTop = el.scrollHeight
-    else if (!previous.target.current) {
+    if (follows.current) { navigation.resetTail(); el.scrollTop = el.scrollHeight }
+    else if (!navigation.target.current) {
       const parts = new Map([...column.current?.querySelectorAll<HTMLElement>('[data-chat-anchor]') ?? []].map((part) => [part.dataset.chatAnchor, part]))
       const a = anchor.current.find((entry) => parts.has(entry.id))
       if (a) {
@@ -145,7 +145,7 @@ function DevinChat({ host, sid }: { host: string; sid: string }) {
       }
     }
     lastTop.current = el.scrollTop
-    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 100)
+    setAtBottom(!navigation.padded.current && el.scrollHeight - el.scrollTop - el.clientHeight < 100)
   }
   useLayoutEffect(settle, [messages, limit, update?.state?.live])
   useEffect(() => {
@@ -163,8 +163,9 @@ function DevinChat({ host, sid }: { host: string; sid: string }) {
   const waiting = sending || loading || !hubUp || !!machine && machine.status !== 'online' || !!error
   const hasMore = (update?.order.length ?? 0) > limit
   const loadMore = () => { follows.current = false; saveAnchor(); setLimit(limit + 80) }
-  const previous = usePreviousMessage({
+  const navigation = useMessageNavigation({
     scroll, list: column, follow: follows, session: sid, enabled: !waiting,
+    content: messages, latest: () => { follows.current = true; settle() },
     loading: false, first: limit, hasMore, loadMore, saveAnchor,
   })
   const send = async () => {
@@ -219,10 +220,10 @@ function DevinChat({ host, sid }: { host: string; sid: string }) {
         const e = scroll.current
         if (!e) return
         const away = e.scrollHeight - e.scrollTop - e.clientHeight
-        if (!previous.active.current && away < 24) follows.current = true
+        if (!navigation.active.current && !navigation.padded.current && away < 24) follows.current = true
         else if (e.scrollTop < lastTop.current - 2 && Date.now() - inputAt.current < 1200) follows.current = false
         lastTop.current = e.scrollTop
-        setAtBottom(away < 100)
+        setAtBottom(!navigation.padded.current && away < (navigation.active.current ? 2 : 100))
         saveAnchor()
       }}>
         <ConversationColumn ref={column}>
@@ -234,8 +235,8 @@ function DevinChat({ host, sid }: { host: string; sid: string }) {
         </ConversationColumn>
       </div>
       <div className="relative flex min-h-0 flex-col">
-        {previous.button}
-        {!atBottom && <button type="button" aria-label="Jump to latest" className="absolute -top-12 right-4 z-10 flex size-9 items-center justify-center rounded-full border border-line bg-elev text-fg-2 shadow-float hover:text-fg sm:right-6" onClick={() => { previous.cancel(); follows.current = true; settle() }}><ArrowDown className="size-4" /></button>}
+        {navigation.button}
+        {!atBottom && <button type="button" aria-label={navigation.nextLabel} className="absolute -top-12 right-4 z-10 flex size-9 items-center justify-center rounded-full border border-line bg-elev text-fg-2 shadow-float hover:text-fg sm:right-6" title={navigation.nextLabel} onClick={navigation.next}><ArrowDown className="size-4" /></button>}
         <ComposerDock>
           <div className={`relative${waiting ? ' min-h-28' : ''}`} aria-busy={waiting}>
           <div inert={waiting} className={waiting ? 'opacity-40' : undefined}>

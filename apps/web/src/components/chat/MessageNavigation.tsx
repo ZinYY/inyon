@@ -14,10 +14,15 @@ type Options = {
   first?: string | number
   loadMore: () => void
   saveAnchor: () => void
+  latest: () => void
+  content: unknown
 }
 
-export function usePreviousMessage({ scroll, list, follow, session, enabled, hasMore, loading, first, loadMore, saveAnchor }: Options) {
+export function useMessageNavigation({ scroll, list, follow, session, enabled, hasMore, loading, first, loadMore, saveAnchor, latest, content }: Options) {
   const [visible, setVisible] = useState(false)
+  const [hasNext, setHasNext] = useState(false)
+  const last = useRef<HTMLElement | null>(null)
+  const padded = useRef(false)
   const [searching, setSearching] = useState(false)
   const page = useRef<{ first: string | number; before?: string } | null>(null)
   const target = useRef<HTMLElement | null>(null)
@@ -31,13 +36,40 @@ export function usePreviousMessage({ scroll, list, follow, session, enabled, has
     setSearching(false)
   }, [])
 
-  // The first prompt alone determines visibility. Only look up the rest on a tap.
+  // A short final reply otherwise prevents the last question from reaching the
+  // top. Extra space only exists while reading past the natural scroll limit.
+  const resetTail = useCallback(() => {
+    if (padded.current && scroll.current) scroll.current.style.removeProperty('padding-bottom')
+    padded.current = false
+  }, [scroll])
+  const fitTail = useCallback((row?: HTMLElement) => {
+    const el = scroll.current
+    if (!el || !el.firstElementChild) return
+    const y = row ? row.getBoundingClientRect().top - inset : el.getBoundingClientRect().top
+    const extra = Math.ceil(y + el.clientHeight - el.firstElementChild.getBoundingClientRect().bottom)
+    if (extra <= 0) resetTail()
+    else {
+      padded.current = true
+      el.style.paddingBottom = extra + 'px'
+    }
+  }, [scroll, resetTail])
+
+  // Only the first and last prompt need to be measured during normal scrolling.
   const update = useCallback(() => {
     const el = scroll.current
-    if (hasMore) return setVisible(true)
-    const oldest = list.current?.querySelector<HTMLElement>('[data-user-message]')
-    setVisible(!!el && el.scrollTop > 0 && !!oldest && oldest.getBoundingClientRect().top < el.getBoundingClientRect().top + inset - 2)
-  }, [scroll, list, hasMore])
+    if (!el) return
+    if (padded.current && !target.current) fitTail()
+    const top = el.getBoundingClientRect().top + inset
+    const oldest = !hasMore && list.current?.querySelector<HTMLElement>('[data-user-message]')
+    setVisible(hasMore || el.scrollTop > 0 && !!oldest && oldest.getBoundingClientRect().top < top - 2)
+    setHasNext(!!last.current && last.current.getBoundingClientRect().top > top + 2)
+  }, [scroll, list, hasMore, fitTail])
+
+  useLayoutEffect(() => {
+    const prompts = list.current?.querySelectorAll<HTMLElement>('[data-user-message]')
+    last.current = prompts?.[prompts.length - 1] ?? null
+    update()
+  }, [list, content, first, update])
 
   useLayoutEffect(() => {
     const el = scroll.current
@@ -53,24 +85,32 @@ export function usePreviousMessage({ scroll, list, follow, session, enabled, has
     cancel()
     return () => cancelAnimationFrame(frame.current)
   }, [session, enabled, cancel])
+  useLayoutEffect(() => { resetTail() }, [session, resetTail])
 
-  const navigate = (before?: string) => {
+  const navigate = (forward: boolean, before?: string) => {
     const el = scroll.current
-    if (!el || !list.current || !enabled) return
+    const goToLatest = () => {
+      cancel()
+      resetTail()
+      latest()
+    }
+    if (!el || !list.current || !enabled) return forward ? goToLatest() : undefined
     const prompts = list.current.querySelectorAll<HTMLElement>('[data-user-message]')
     // A second tap during motion advances from the intended landing point.
     // Keep the intended boundary even when another tap interrupted an animation
     // and the next page contains only tools or assistant output.
     const previous = before ? Array.from(prompts).find(p => p.dataset.userMessage === before) : target.current
-    const edge = previous?.isConnected ? previous.getBoundingClientRect().top - 2 : el.getBoundingClientRect().top + inset - 2
+    const edge = (previous?.isConnected ? previous.getBoundingClientRect().top : el.getBoundingClientRect().top + inset) + (forward ? 2 : -2)
     let lo = 0, hi = prompts.length
     while (lo < hi) {
       const mid = (lo + hi) >>> 1
-      if (prompts[mid].getBoundingClientRect().top < edge) lo = mid + 1
+      const y = prompts[mid].getBoundingClientRect().top
+      if (forward ? y <= edge : y < edge) lo = mid + 1
       else hi = mid
     }
-    const row = prompts[lo - 1] ?? (!hasMore && before ? previous : null)
+    const row = forward ? prompts[lo] : prompts[lo - 1] ?? (!hasMore && before ? previous : null)
     if (!row) {
+      if (forward) return goToLatest()
       if (!hasMore || first === undefined) {
         if (!target.current) cancel()
         return
@@ -87,6 +127,7 @@ export function usePreviousMessage({ scroll, list, follow, session, enabled, has
     follow.current = false
     active.current = true
     target.current = row
+    if (forward) fitTail(row)
     const distance = () => row.getBoundingClientRect().top - el.getBoundingClientRect().top - inset
     const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : Math.min(450, 240 + Math.abs(distance()) * 0.08)
     const start = performance.now()
@@ -100,9 +141,9 @@ export function usePreviousMessage({ scroll, list, follow, session, enabled, has
       remaining = next
       if (next > 0) frame.current = requestAnimationFrame(tick)
       else {
+        target.current = null
         saveAnchor()
         update()
-        target.current = null
         // Let the last scroll event pass before allowing near-top prefetch.
         frame.current = requestAnimationFrame(() => { active.current = false })
       }
@@ -119,15 +160,16 @@ export function usePreviousMessage({ scroll, list, follow, session, enabled, has
     // Yield between pages, including Devin's local batches. Only a newly
     // prepended row can be the previous prompt after this request.
     page.current = null
-    frame.current = requestAnimationFrame(() => navigate(pending.before))
+    frame.current = requestAnimationFrame(() => navigate(false, pending.before))
   }, [first, loading, update, enabled, session])
 
   const button = enabled && (visible || searching) && (
     <button type="button" aria-label="Previous user message" title="Previous user message"
-      aria-busy={searching} disabled={searching} onClick={() => navigate()}
+      aria-busy={searching} disabled={searching} onClick={() => navigate(false)}
       className="absolute -top-23 right-4 z-10 flex size-9 items-center justify-center rounded-full border border-line bg-elev text-fg-2 shadow-float hover:text-fg sm:right-6">
       {searching ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
     </button>
   )
-  return { button, cancel, active, target }
+  const nextLabel = enabled && hasNext ? 'Next user message' : 'Jump to latest'
+  return { button, cancel, active, target, padded, resetTail, next: () => navigate(true), nextLabel }
 }

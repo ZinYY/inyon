@@ -1,4 +1,4 @@
-import { usePreviousMessage } from './PreviousMessage.tsx'
+import { useMessageNavigation } from './MessageNavigation.tsx'
 import { changeConversation, isClearing, waitForConnection, recoverConnection } from '../../lib/clearConversation.ts'
 import { readingPosition, rememberReadingPosition } from '../../lib/readingPosition.ts'
 import { ClearingConversation, ConversationWait } from './ClearingConversation.tsx'
@@ -90,6 +90,9 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
   const chatCapable = agent ? agentDef(agent).chat : true
   // a terminal-first agent's chat info says nothing until the hub looks: its pane says whether it runs
   const livePane = machine?.sessions.flatMap((s) => s.windows).flatMap((w) => w.panes).find((p) => p.id === pane)
+  // A bookmarked pane can be gone even though its last local snapshot is
+  // readable. No watcher can answer chat.more until that pane exists again.
+  const moreAvailable = !!chat?.hasMore && !!chat.items.length && !(currentChat?.stale && !livePane)
   const paneAgent = livePane?.agent
   const shell = connected && !hostsStale && machine?.status === 'online' && !!livePane && !paneAgent
   const identifying = connected && !!paneAgent && (paneAgent.kind === 'codex' || paneAgent.kind === 'claude') && !paneAgent.sessionId
@@ -187,18 +190,19 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
     const el = scroller.current
     if (!el) return
     const away = el.scrollHeight - el.scrollTop - el.clientHeight
-    if (away < 24 && !waiting && !previous.active.current) stick.current = true
+    if (away < 24 && !waiting && !navigation.active.current && !navigation.padded.current) stick.current = true
     else if (el.scrollTop < lastTop.current - 2 && Date.now() - inputAt.current < 1200) stick.current = false
     // scrolling up towards the top fetches earlier messages before the reader gets there
-    if (!previous.active.current && !stick.current && el.scrollTop < lastTop.current && el.scrollTop < Math.max(400, el.clientHeight)) more.current()
+    if (!navigation.active.current && !stick.current && el.scrollTop < lastTop.current && el.scrollTop < Math.max(400, el.clientHeight)) more.current()
     lastTop.current = el.scrollTop
-    setAtBottom(away < 80)
+    setAtBottom(!navigation.padded.current && away < (navigation.active.current ? 2 : 80))
     saveAnchor()
   }, [waiting])
 
   const toBottom = (smooth = false) => {
     const el = scroller.current
     if (!el) return
+    navigation.resetTail()
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
     lastTop.current = el.scrollTop
   }
@@ -208,7 +212,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
     const el = scroller.current
     if (!el) return
     if (stick.current) return toBottom()
-    if (previous.target.current) return
+    if (navigation.target.current) return
     const parts = new Map([...list.current?.querySelectorAll<HTMLElement>('[data-chat-anchor]') ?? []].map((part) => [part.dataset.chatAnchor, part]))
     const a = anchor.current.find((x) => parts.has(x.id))
     if (a) {
@@ -216,7 +220,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
       if (Math.abs(delta) >= 1) el.scrollTop += delta
     } else el.scrollTop = Math.max(0, Math.min(lastTop.current, el.scrollHeight - el.clientHeight))
     lastTop.current = el.scrollTop
-    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80)
+    setAtBottom(!navigation.padded.current && el.scrollHeight - el.scrollTop - el.clientHeight < 80)
     saveAnchor()
   }
 
@@ -226,7 +230,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
     const ids = new Set(stored.map((p) => p.id))
     const fresh = sentIds.current && [...ids].some((id) => !sentIds.current!.has(id))
     sentIds.current = ids
-    if (fresh) { previous.cancel(); stick.current = true }
+    if (fresh) { navigation.cancel(); stick.current = true }
   }, [stored])
 
   useLayoutEffect(() => {
@@ -315,17 +319,18 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
 
   const loadMore = () => {
     const first = chat?.items[0]
-    if (!first || loadingMore || !chat?.hasMore || clearing || !connected) return
+    if (!first || loadingMore || !moreAvailable || clearing || !connected) return
     stick.current = false
     saveAnchor()
     setLoadingMore(true)
     socket.send({ t: 'chat.more', host, pane, before: first.seq })
   }
   more.current = loadMore
-  const previous = usePreviousMessage({
+  const navigation = useMessageNavigation({
     scroll: scroller, list, follow: stick, session: JSON.stringify([key, chat?.info?.sessionId]),
     enabled: chatCapable && !!chat?.loaded && !clearing && connected && !switching && !identifying,
-    loading: loadingMore, first: firstSeq, hasMore: !!chat?.hasMore, loadMore, saveAnchor,
+    content: rows, latest: () => { stick.current = true; toBottom(); setAtBottom(true) },
+    loading: loadingMore, first: firstSeq, hasMore: moreAvailable, loadMore, saveAnchor,
   })
 
   /** `auto`: the resend when the connection is back, which is a retry already: one go, and if it fails too the message waits for a tap */
@@ -436,7 +441,7 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
                     <div><p className="text-sm font-medium">Side conversation</p><p className="text-xs text-fg-3">Temporary messages captured while connected.</p></div>
                     <Button size="sm" variant="ghost" disabled={clearing || !connected} onClick={() => void changeConversation(host, pane, 'Returning to main conversation', () => api.closeSide(host, pane, chat.info!.sessionId!), { agent: 'codex', differentFrom: chat.info?.sessionId, allowWorking: true })}>Close side conversation</Button>
                   </div>}
-                  {chat?.hasMore && (
+                  {moreAvailable && (
                     <div className="mb-4 min-h-8">
                         <div className="flex justify-center">
                           <Button size="sm" variant="ghost" onClick={loadMore} disabled={waiting}>
@@ -508,25 +513,21 @@ export function ChatView({ host, pane, agent, onTerminal, controls, ultracode }:
           </div>
 
           <div className="relative flex min-h-0 flex-col">
-            {previous.button}
+            {navigation.button}
             {/* always there, so it can rise in from the composer and sink back out instead of appearing and vanishing */}
             <button
               type="button"
               inert={atBottom}
               aria-hidden={atBottom}
-              onClick={() => {
-                // straight there in one tap: a glide is slow over a long chat and new output cuts it short
-                previous.cancel()
-                stick.current = true
-                toBottom()
-              }}
+              onClick={navigation.next}
+              title={navigation.nextLabel}
               // at the side, over the end of a line rather than the middle of one (on a wide
               // screen, beside the conversation)
               className={clsx(
                 'absolute -top-12 right-4 z-10 flex size-9 items-center justify-center rounded-full border border-line bg-elev text-fg-2 shadow-float transition-[opacity,transform] hover:text-fg sm:right-6',
                 atBottom ? 'translate-y-2 opacity-0 duration-(--dur-exit) ease-in' : 'translate-y-0 opacity-100',
               )}
-              aria-label="Jump to latest"
+              aria-label={navigation.nextLabel}
             >
               <ArrowDown className="size-4" />
             </button>
