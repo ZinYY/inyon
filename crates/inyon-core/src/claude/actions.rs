@@ -42,6 +42,22 @@ use crate::platform::rt::{set_timeout, sleep, spawn, spawn_task, Deferred};
 use crate::re;
 use crate::tmux::tmux::{capture_panes, send_keys, type_into};
 
+// Resolve before entering a tmux run-shell job. The server may have
+// started with a much smaller PATH than the login shell.
+async fn resolved_cli(host: &Host, kind: AgentKind, pid: f64, posix: bool) -> HubResult<String> {
+    if posix {
+        // Avoid starting a second interactive login shell or probing
+        // /proc on macOS when the executable is already on PATH.
+        let exe = kind.def().launch.split_whitespace().next().unwrap_or_default().to_owned();
+        let q = shq(&exe);
+        if let Ok(r) = host.run(&format!(r#"{PATHS}; p=$(readlink /proc/{}/exe 2>/dev/null); if [ "${{p##*/}}" = {q} ]; then echo "$p"; else command -v {q}; fi"#, fmt_number(pid.trunc()))).await {
+            let path = r.stdout.jtrim();
+            if r.code == 0 && path.starts_with('/') && !path.contains('\n') { return Ok(shq(path)); }
+        }
+    }
+    active_bin(host, kind, Some(pid)).await
+}
+
 /// Only queried from the usage panel. Keep identity out of snapshots, logs and push payloads.
 pub async fn usage_account(host_id: &str, pane_id: &str) -> HubResult<Value> {
     let (host, found) = agent_pane(host_id, pane_id)?;
@@ -50,7 +66,8 @@ pub async fn usage_account(host_id: &str, pane_id: &str) -> HubResult<Value> {
     if !matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity) {
         return Ok(Value::Null);
     }
-    let bin = active_bin(&host, kind, Some(f64::from(a.pid))).await?;
+    let posix = registry().get(host_id).is_some_and(|r| matches!(r.borrow().state.os.as_deref(), Some("Linux" | "Darwin")));
+    let bin = resolved_cli(&host, kind, f64::from(a.pid), posix).await?;
     let binary = if let Some(exe) = bin.strip_prefix("& '").and_then(|s| s.strip_suffix('\'')) {
         exe.replace("''", "'")
     } else {
@@ -2868,19 +2885,7 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     let (bin, tokens) = if check_only {
         (String::new(), None)
     } else if let Some(pid) = pid {
-        let resolve = async {
-            if posix {
-                // Avoid starting a second interactive login shell or probing
-                // /proc on macOS when the executable is already on PATH.
-                let exe = kind.def().launch.split_whitespace().next().unwrap_or_default().to_owned();
-                let q = shq(&exe);
-                if let Ok(r) = host.run(&format!(r#"{PATHS}; p=$(readlink /proc/{}/exe 2>/dev/null); if [ "${{p##*/}}" = {q} ]; then echo "$p"; else command -v {q}; fi"#, fmt_number(pid.trunc()))).await {
-                    let path = r.stdout.jtrim();
-                    if r.code == 0 && path.starts_with('/') && !path.contains('\n') { return Ok(shq(path)); }
-                }
-            }
-            active_bin(&host, kind, Some(pid)).await
-        };
+        let resolve = resolved_cli(&host, kind, pid, posix);
         let args = async { if mac || psmux { None } else { argv(&host, pid).await } };
         let (bin, tokens) = futures_util::future::join(resolve, args).await;
         (bin?, tokens)

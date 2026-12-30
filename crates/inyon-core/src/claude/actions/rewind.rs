@@ -211,16 +211,36 @@ impl Picker<'_> {
     async fn navigate(&self, steps: &[String]) -> HubResult<()> {
         let codex = self.point.agent == AgentKind::Codex;
         self.verify()?;
-        let mut first = if !crate::tmux::herdr::enabled(&self.host)
-            && (self.host.config().kind == inyon_protocol::HostKind::Ssh || on_psmux(self.id)) {
-            self.move_and_capture("open").await?
-        } else {
-            self.keys(&["Escape"]).await?;
-            sleep(125).await;
-            self.keys(&["Escape"]).await?;
-            Vec::new()
+        let open = || async {
+            if !crate::tmux::herdr::enabled(&self.host)
+                && (self.host.config().kind == inyon_protocol::HostKind::Ssh || on_psmux(self.id)) {
+                self.move_and_capture("open").await
+            } else {
+                self.keys(&["Escape"]).await?;
+                sleep(125).await;
+                self.keys(&["Escape"]).await?;
+                Ok(Vec::new())
+            }
         };
-        let mut frame = if codex { Vec::new() } else { self.selection(&[], "(current)", std::mem::take(&mut first)).await? };
+        let mut first = open().await?;
+        let mut frame = if codex { Vec::new() } else {
+            match self.selection(&[], "(current)", std::mem::take(&mut first)).await {
+                Ok(frame) => frame,
+                Err(e) if self.point.agent == AgentKind::Antigravity => {
+                    // A freshly resumed CLI can consume Escape dismissing a
+                    // startup tip. Retry only opening an idle empty composer,
+                    // never navigation, confirmation, or an uncertain restore.
+                    let s = current_screen(self.id, self.pane).await?;
+                    if s.input_visible != Some(true) || s.working || nonempty(&s.draft)
+                        || s.prompt.is_some() || s.dialog.is_some() || self.steps()?.as_slice() != steps {
+                        return Err(e);
+                    }
+                    self.verify()?;
+                    self.selection(&[], "(current)", open().await?).await?
+                }
+                Err(e) => return Err(e),
+            }
+        };
         // Count from the live tail. Repeated or wrapped labels cannot cause an
         // early stop. Wait for the highlight to move before advancing again.
         let mut index = 0;
