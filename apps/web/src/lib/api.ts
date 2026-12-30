@@ -7,6 +7,13 @@ import type { DevinSession, DevinUpdate } from './devin.ts'
 import type { RefreshOptions, RefreshedConversation } from './clearConversation.ts'
 
 type ForkPoint = { agent: AgentKind; sessionId: string; message: string; ts: string; afterReply?: boolean }
+// Retries join the existing Hub action. Generate the ID once per user gesture,
+// outside the retry callback, even if the response was lost after completion.
+function messageAction<T>(path: string, point: ForkPoint & { edit?: string }) {
+  const body = { ...point, requestId: crypto.randomUUID() }
+  return withRetries(() => request<T>('POST', path, body, point.edit ? 490_000 : 205_000), [400, 1200, 2400, 5000, 10000, 15000, 30000])
+}
+
 export type ForkCheck = { canFork: boolean; canRewind?: boolean; reason?: string }
 
 export class ApiError extends Error {
@@ -416,8 +423,9 @@ export const api = {
   /** the agent exits, then its tmux pane closes (and its window or session, if that was the last) */
   end: (host: string, pane: string) => request<{ closed: 'pane' | 'window' | 'session' }>('POST', `${panePath(host, pane)}/end`),
   keys: (host: string, pane: string, keys: string[]) => request('POST', `${panePath(host, pane)}/keys`, { keys }),
-  rewind: (host: string, pane: string, point?: string | ForkPoint) => request('POST', `${panePath(host, pane)}/rewind`,
-    typeof point === 'object' ? point : { text: point }, 60_000),
+  rewind: (host: string, pane: string, point?: string | ForkPoint) => typeof point === 'object'
+    ? messageAction(`${panePath(host, pane)}/rewind`, point)
+    : request('POST', `${panePath(host, pane)}/rewind`, { text: point }, 60_000),
   mode: (host: string, pane: string, mode: string) => request('POST', `${panePath(host, pane)}/mode`, { mode }),
   rc: (host: string, pane: string, on: boolean) => request('POST', `${panePath(host, pane)}/rc`, { on }),
   /** Claude Code's ultracode switch, for the session */
@@ -449,7 +457,7 @@ export const api = {
   checkFork: (host: string, pane: string, point: ForkPoint) =>
     request<ForkCheck>('POST', `${panePath(host, pane)}/fork-before/check`, point, 12_000),
   forkBefore: (host: string, pane: string, point: ForkPoint & { edit?: string }) =>
-    request<{ pane: string; sessionId: string | null; sendError?: string }>('POST', `${panePath(host, pane)}/fork-before`, point, point.edit ? 490_000 : 110_000),
+    messageAction<{ pane: string; sessionId: string | null; sendError?: string }>(`${panePath(host, pane)}/fork-before`, point),
   fork: (host: string, pane: string) => request<{ pane: string }>('POST', `${panePath(host, pane)}/fork`, undefined, 30_000),
   signIn: (id: string, agent: AgentKind) => request<{ pane: string }>('POST', `${h(id)}/signin`, { agent }),
   signInScreen: (id: string, pane: string) => request<SignInScreen>('GET', `${h(id)}/signin/${paneSlug(pane)}`),

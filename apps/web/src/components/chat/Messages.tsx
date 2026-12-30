@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
-  Clock3, GitFork, Pencil,
+  Clock3, GitFork, Pencil, Ellipsis,
   AlertTriangle, Check, ChevronRight, CircleAlert, CornerDownLeft, File as FileIcon, Image as ImageIcon, Info, Layers, Lightbulb,
   Code as CodeIcon, Loader2, MonitorX, RadioTower, RotateCcw, SquareTerminal, Target, CircleCheck, CircleX, X,
 } from 'lucide-react'
@@ -69,7 +69,7 @@ function MessageActions({ item, desktop, close, showFork, edit }: {
   const checkingRewind = !!rewind && !!fork && !result
   if (showFork) items.push({
     key: 'rewind', label: checkingRewind ? 'Checking rewind…' : canRewind ? 'Rewind' : 'Cannot rewind',
-    disabled: !canRewind,
+    disabled: !canRewind, hint: !rewind && result?.canRewind ? "Wait for the session to be idle" : undefined,
     icon: checkingRewind ? <Loader2 className="size-4 animate-spin" /> : <ActionIcon icon={RotateCcw} disabled={!canRewind} />,
     onSelect: () => { if (canRewind) rewind(item) },
   })
@@ -80,7 +80,7 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
   const { item } = row
   const rewind = useContext(ChatRewind)
   const [desktop, setDesktop] = useState<{ x: number; y: number }>()
-  const touch = useRef(false)
+  const secondaryMouse = useRef(false)
   const [editor, setEditor] = useState<{ uuid: string; ts: string; value: string; sending?: boolean }>()
   const edit = () => setEditor({ uuid: item.uuid, ts: item.ts, value: item.text })
   if (editor && editor.uuid === item.uuid && editor.ts === item.ts) {
@@ -119,15 +119,20 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
   return (
     <div className="group flex flex-col items-end">
       <div
-        onPointerDown={(event) => { touch.current = event.pointerType === 'touch' }}
+        onPointerDown={event => { secondaryMouse.current = event.pointerType === 'mouse' && event.button === 2 }}
+        onPointerCancel={() => { secondaryMouse.current = false }}
+        onTouchStart={() => { secondaryMouse.current = false }}
         onContextMenu={(e) => {
-          // Touch selection belongs to the OS, even on narrow screens.
-          const pointer = (e.nativeEvent as PointerEvent).pointerType
-          if (pointer ? pointer === 'touch' : touch.current) return
+          // WebView can report long presses as a mouse contextmenu, including
+          // after the bubble remounts on Cancel. Require the actual right press.
+          const rightClick = secondaryMouse.current
+          secondaryMouse.current = false
+          // Keep the document-level fallback out of native text selection.
+          e.stopPropagation()
+          if (!rightClick || e.button !== 2 || (e.nativeEvent as PointerEvent).pointerType === 'touch') return
           if (!e.defaultPrevented && !e.shiftKey) {
             setDesktop({ x: e.clientX, y: e.clientY })
             e.preventDefault()
-            e.stopPropagation()
           }
         }}
         className={clsx(
@@ -147,10 +152,19 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
       )}
       <div className="mt-1 flex min-h-6 max-w-full flex-wrap items-center justify-end gap-x-1 px-1 text-[12px] text-fg-3">
         {item.queued && <span className="mr-1">Sent while the agent was working ·</span>}
-        <div className="flex items-center gap-1 whitespace-nowrap">
+        <div className="flex max-w-full flex-wrap items-center justify-end gap-x-0.5 whitespace-nowrap sm:gap-x-1">
           <span>{messageTime(item.ts)}</span>
           {showFork && <ForkButton key={JSON.stringify([item.uuid, item.ts])} point={item} actions={buttonActions} rewind={rewind} edit={edit} />}
           <CopyButton text={item.text} />
+          <button type="button" title="More message actions" aria-label="More message actions" aria-haspopup="menu"
+            aria-expanded={!!desktop} className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-hover hover:text-fg"
+            onClick={event => {
+              event.stopPropagation()
+              const rect = event.currentTarget.getBoundingClientRect()
+              setDesktop({ x: rect.left + rect.width / 2, y: rect.bottom })
+            }}>
+            <Ellipsis className="size-4" />
+          </button>
         </div>
       </div>
     </div>

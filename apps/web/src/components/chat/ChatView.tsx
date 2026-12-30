@@ -432,8 +432,9 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     }
     let restored = false
     await changeConversation(host, pane, 'Rewinding conversation', async () => {
-      await api.rewind(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts })
+      const result = await api.rewind(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts })
       restored = true
+      return result
     }, { agent, rewound: true }, {
       onReady: () => {
         if (!restored) return

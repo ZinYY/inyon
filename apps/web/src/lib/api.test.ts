@@ -25,6 +25,16 @@ const json = async () => JSON.parse(await sent().text())
 const failure = (p: Promise<unknown>) => p.then(() => { throw new Error('expected a failure') }, (e) => e as InstanceType<typeof ApiError>)
 
 describe('requests', () => {
+  test('a lost edit response rejoins the same operation, a new gesture gets its own ID', async () => {
+    const point = { agent: 'claude' as const, sessionId: 'trip', message: 'u1', ts: 'stamp', edit: 'San Diego parks?' }
+    reply = () => { reply = ok({ pane: '%20', sessionId: 'new' }); throw new TypeError('connection lost') }
+    expect((await api.forkBefore('box', '%1', point)).pane).toBe('%20')
+    await api.rewind('box', '%1', { agent: 'claude', sessionId: 'trip', message: 'u2', ts: 'stamp' })
+    const [first, retry, next] = await Promise.all(fetchMock.mock.calls.map(([r]) => r.json()))
+    expect(first.requestId).toBeTruthy()
+    expect(first).toEqual(retry)
+    expect(first.requestId).not.toBe(next.requestId)
+  })
   test('reordering moves just one machine and cannot overwrite its configuration', async () => {
     await api.orderHost('my box', 'first')
     expect(sent().method).toBe('POST')

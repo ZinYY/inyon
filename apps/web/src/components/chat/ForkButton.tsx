@@ -143,7 +143,7 @@ export function ForkButton({ point, actions, rewind, edit }: {
       )}
     </button>
     {'kind' in point && (
-      <button type="button" title={rewindLabel} aria-label={rewindLabel} disabled={!canRewind}
+      <button type="button" title={!rewind && check?.rewindable ? 'Wait for the session to be idle' : rewindLabel} aria-label={rewindLabel} disabled={!canRewind}
         className={style}
         onClick={(event) => {
           event.stopPropagation()

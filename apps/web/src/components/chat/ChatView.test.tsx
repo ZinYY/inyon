@@ -91,6 +91,11 @@ function longConversation(turns: number): ChatItem[] {
   return items
 }
 
+const rightClick = (element: Element) => {
+  fireEvent.pointerDown(element, { pointerType: 'mouse', button: 2 })
+  fireEvent.contextMenu(element, { button: 2 })
+}
+
 describe('ChatView', () => {
   const view = () => <ChatView host="box" pane="%1" agent="claude" onTerminal={() => {}} />
   const load = (items: ChatItem[], info = chatInfo({ sessionId: 'current' })) => act(() => emit({ t: 'chat.reset', key: 'box:%1', info, items, hasMore: true }))
@@ -185,7 +190,10 @@ describe('ChatView', () => {
       const go = mock((_pane: string) => {})
       const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: true, canRewind: true })
       const fork = spyOn(api, 'forkBefore').mockResolvedValue({ pane: '%91', sessionId: 'child' })
-      const rewind = spyOn(api, 'rewind').mockResolvedValue({})
+      const rewind = spyOn(api, 'rewind').mockResolvedValue({ snapshot: {
+        reset: { t: 'chat.reset', key: 'box:%1', info: chatInfo({ agent, sessionId: 'current' }), items: source.slice(0,3), hasMore: false },
+        screen: { working: false, width: 80 }, draft: { text: '[Pasted text #1]', at: 42, source: 'terminal' },
+      } })
       const send = spyOn(api, 'send').mockResolvedValue({})
       const target = mode === 'edit' ? '%91' : '%1'
       const refresh = spyOn(api, 'refreshConversation').mockResolvedValue({
@@ -195,11 +203,15 @@ describe('ChatView', () => {
       const view = render(<><ChatView host="box" pane="%1" agent={agent} onTerminal={() => {}} onFork={go} /><ContextMenuHost /><ConfirmHost /></>)
       try {
         load(source, chatInfo({ sessionId: 'current', agent }))
+        if (mode === 'edit') act(() => patchChat('box:%1', () => ({ screen: { working: true, width: 100 } })))
         await flush()
         for (const cancel of [true, false]) {
-          fireEvent.contextMenu(screen.getAllByText('Show more')[1].parentElement!)
+          rightClick(screen.getAllByText('Show more')[1].parentElement!)
           await flush()
-          expect(screen.getAllByRole('menuitem').map(b => b.textContent)).toEqual(['Copy','Edit','Fork','Rewind'])
+          const actions = screen.getAllByRole('menuitem')
+          expect(actions.slice(0, 3).map(b => b.textContent)).toEqual(['Copy','Edit','Fork'])
+          expect((actions[3] as HTMLButtonElement).disabled).toBe(mode === 'edit')
+          if (mode === 'edit') expect(screen.getByText('Wait for the session to be idle')).toBeTruthy()
           fireEvent.click(screen.getByRole('menuitem', { name: mode === 'edit' ? 'Edit' : 'Rewind' }))
           await flush()
           if (mode === 'edit') {
@@ -219,6 +231,7 @@ describe('ChatView', () => {
           expect(go).toHaveBeenCalledWith(target)
           expect(useStore.getState().chats['box:%1'].items).toEqual(source)
         } else {
+          expect(refresh).not.toHaveBeenCalled()
           expect(rewind).toHaveBeenCalledTimes(1)
           expect(rewind).toHaveBeenCalledWith('box', '%1', point)
           expect(useStore.getState().chats['box:%1'].items).toEqual(source.slice(0,3))
@@ -246,8 +259,9 @@ describe('ChatView', () => {
       const view = render(renderPane('%1'))
       try {
         load([prompt], chatInfo({ sessionId: 'current', agent }))
+        act(() => patchChat('box:%1', () => ({ screen: { working: true, width: 100 } })))
         await flush()
-        fireEvent.contextMenu(screen.getByText('Show more').parentElement!)
+        rightClick(screen.getByText('Show more').parentElement!)
         expect(check).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: prompt.uuid, ts: prompt.ts })
         await flush()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Fork' }))
@@ -321,12 +335,12 @@ describe('ChatView', () => {
       load([first, steer], chatInfo({ sessionId: 'current', agent: 'codex' }))
       const [one, two] = screen.getAllByText('San Diego sunset')
       expect(check).not.toHaveBeenCalled()
-      fireEvent.contextMenu(one)
+      rightClick(one)
       const disabled = (name: RegExp) => screen.getByRole('menuitem', { name }) as HTMLButtonElement
       for (const name of [/Checking fork/, /Checking edit/, /Checking rewind/]) expect(disabled(name).disabled).toBe(true)
       expect(disabled(/^Copy$/).disabled).toBe(false)
       fireEvent.keyDown(window, { key: 'Escape' })
-      fireEvent.contextMenu(two)
+      rightClick(two)
       await flush()
       expect(check.mock.calls.map((args) => args[2].message)).toEqual([first.uuid, steer.uuid])
       resolve({ canFork: true })
@@ -340,7 +354,7 @@ describe('ChatView', () => {
       fireEvent.click(disabled(/Cannot fork/))
       expect(run).not.toHaveBeenCalled()
       fireEvent.keyDown(window, { key: 'Escape' })
-      fireEvent.contextMenu(one)
+      rightClick(one)
       await flush()
       expect(disabled(/Cannot fork/).disabled).toBe(true)
       expect(screen.getByText(/Reopen to retry/)).toBeTruthy()
@@ -364,7 +378,7 @@ describe('ChatView', () => {
       render(<><ChatView host="box" pane="%1" agent="claude" onTerminal={() => {}} onFork={go} /><ContextMenuHost /><ConfirmHost /></>)
       load([prompt])
       const click = async (name: string) => {
-        fireEvent.contextMenu(screen.getByText('Show more').parentElement!)
+        rightClick(screen.getByText('Show more').parentElement!)
         if (name === 'Fork') await flush()
         fireEvent.click(screen.getByRole('menuitem', { name }))
         await flush()
@@ -413,8 +427,17 @@ describe('ChatView', () => {
       expect(screen.queryByRole('toolbar', { name: 'Message actions' })).toBeNull()
       expect(screen.queryByRole('menu')).toBeNull()
       expect(check).not.toHaveBeenCalled()
-      fireEvent.pointerDown(bubble, { pointerType: 'mouse', button: 2 })
-      fireEvent.contextMenu(bubble, { button: 2 })
+      fireEvent.click(screen.getByRole('button', { name: 'More message actions' }))
+      await flush()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      const restored = screen.getByText('San Diego gardens')
+      expect(fireEvent.contextMenu(restored, { button: 2 })).toBe(true)
+      fireEvent.pointerDown(restored, { pointerType: 'touch', button: 0 })
+      fireEvent.pointerCancel(restored)
+      expect(fireEvent.contextMenu(restored, { button: 2 })).toBe(true)
+      expect(screen.queryByRole('menu')).toBeNull()
+      rightClick(restored)
       await flush()
       expect(screen.getByRole('menuitem', { name: 'Copy' })).toBeTruthy()
       fireEvent.click(screen.getByRole('menuitem', { name: 'Fork' }))

@@ -50,8 +50,8 @@ fn already_refreshing(before: Option<&str>, current: Option<&str>, reading: bool
 pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResult<RefreshedConversation> {
     let deadline = now_ms() + 90_000;
     let mut stable = 0;
-    let fast = options.fresh_fork || options.rewound;
-    let mut previous = None;
+    let fast = (options.fresh_fork || options.rewound) && options.agent.is_some() && !options.stopped && !options.read_only;
+    let mut previous: Option<(AgentKind, u32, Option<String>)> = None;
     let mut reloaded = false;
     while now_ms() < deadline {
         let cycle = now_ms();
@@ -67,7 +67,29 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
             let (confirmed, screen) = futures_util::future::join(r.refresh_claude_identity(host, pane, a.pid), w.poll_native_screen()).await;
             (confirmed.unwrap_or(false), screen)
         } else { (false, None) };
-        if !confirmed { registry().refresh_one(host, 6000).await; }
+        // Once the new agent has been discovered, sample the live terminal
+        // directly. Avoid another host-wide inventory for every stable frame.
+        let identified = fast && previous.as_ref().is_some_and(|identity| {
+            registry().pane_agent(host, pane).is_some_and(|a| {
+                Some(a.kind) == options.agent && a.session_id.is_some()
+                    && options.session.as_ref().is_none_or(|id| a.session_id.as_ref() == Some(id))
+                    && (a.kind, a.pid, a.session_id) == *identity
+            })
+        });
+        if !confirmed && !identified {
+            if fast {
+                // A whole-host poll may have a slow tail even after this
+                // pane has been published. Wait only for our own identity.
+                registry().refresh(host, 0);
+                let until = now_ms() + 900;
+                while now_ms() < until {
+                    if registry().pane_agent(host, pane).is_some_and(|a| {
+                        Some(a.kind) == options.agent && options.session.as_ref().is_none_or(|id| a.session_id.as_ref() == Some(id))
+                    }) { break; }
+                    sleep(60).await;
+                }
+            } else { registry().refresh_one(host, 6000).await; }
+        }
         if options.read_only && registry().get(host).is_some_and(|r| r.borrow().state.status != inyon_protocol::HostStatus::Online) {
             return Err(http(503, "The machine is still reconnecting."));
         }
@@ -95,7 +117,14 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
                 && options.different_from.as_ref().is_none_or(|s| a.session_id.as_ref() != Some(s)
                     && (a.session_id.is_some() || (a.kind == AgentKind::Codex && registry().codex_is_empty(host, pane))))
         }) };
+        if fast && !matches {
+            stable = 0;
+            previous = None;
+            sleep(80).await;
+            continue;
+        }
         let w = watchers().get(host, pane);
+        if options.fresh_fork { w.idle_later(); }
         w.sync();
         // This also saves Claude's selected rewind branch and restored input before
         // any replacement reader is created. Never replace it mid-picker.
@@ -129,7 +158,7 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         }
         // A slow remote read already spaces consecutive observations. Count it
         // toward the polling interval instead of paying another full delay.
-        let interval = if fast && matches { 140u64 } else { 500u64 };
+        let interval = if fast && matches { 120u64 } else if fast { 300u64 } else { 500u64 };
         sleep(interval.saturating_sub(now_ms().saturating_sub(cycle))).await;
     }
     Err(http(409, "The conversation has not finished changing. Refresh its status or check the terminal before continuing."))

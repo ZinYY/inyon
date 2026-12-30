@@ -99,12 +99,21 @@ try {
         await activate(dialog.getByRole('button', { name: 'Cancel' }))
         await dialog.waitFor({ state: 'hidden', timeout: 3000 })
       }
-      await prompt.click({ button: 'right' })
+      await activate(page.getByRole('button', { name: 'More message actions' }).last())
       await page.getByRole('menuitem', { name: 'Fork' }).waitFor({ timeout: 3000 })
       await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
       await page.getByRole('textbox', { name: 'Edit message' }).fill('Where to see the San Diego sunset?')
       await activate(page.getByRole('button', { name: 'Cancel', exact: true }))
       await prompt.waitFor({ timeout: 3000 })
+      if (width < 640) {
+        await prompt.dispatchEvent('pointerdown', { pointerType: 'touch', button: 0, isPrimary: true })
+        await prompt.dispatchEvent('contextmenu', { pointerType: 'mouse', button: 2 })
+        if (await page.getByRole('menu').isVisible()) problems.push(`${width}px ${scheme}: long press after cancel opened actions`)
+        await prompt.click({ button: 'right' })
+        await page.getByRole('menuitem', { name: 'Rewind', exact: true }).waitFor({ timeout: 3000 })
+        await page.keyboard.press('Escape')
+        checks += 2
+      }
       if (mutations) problems.push(`${width}px ${scheme}: cancellation attempted a fork`)
       checks += 8
       for (const [name, text] of Object.entries(typed)) {

@@ -107,9 +107,17 @@ impl Picker<'_> {
 
     async fn navigate(&self, steps: &[String]) -> HubResult<()> {
         let codex = self.point.agent == AgentKind::Codex;
-        self.keys(&["Escape"]).await?;
-        sleep(125).await;
-        self.keys(&["Escape"]).await?;
+        self.verify()?;
+        if self.host.config().kind == inyon_protocol::HostKind::Ssh && !on_psmux(self.id) {
+            // Time the double Escape locally, independent of SSH latency.
+            let p = shq(self.pane);
+            let r = self.host.run(&format!("tmux send-keys -t {p} Escape && sleep 0.12 && tmux send-keys -t {p} Escape")).await?;
+            if r.code != 0 { return Err(http(409, "Could not open the rewind picker.")); }
+        } else {
+            self.keys(&["Escape"]).await?;
+            sleep(125).await;
+            self.keys(&["Escape"]).await?;
+        }
         let mut frame = if codex { Vec::new() } else { self.selection(&[], "(current)").await? };
         // Count from the live tail. Repeated or wrapped labels cannot cause an
         // early stop. Wait for the highlight to move before advancing again.
@@ -194,13 +202,26 @@ pub async fn rewind_message(host_id: &str, pane_id: &str, point: ForkPoint) -> H
     let (host, found) = agent_pane(host_id, pane_id)?;
     let pid = found.pane.agent.as_ref().filter(|a| a.state == AgentState::Idle)
         .ok_or_else(|| http(409, "Wait for the session to become idle."))?.pid;
-    if is_driving(host_id, pane_id) { return Err(http(409, "Another terminal action is in progress.")); }
+    if typing_in_progress(host_id, pane_id) || is_driving(host_id, pane_id) { return Err(http(409, "Another terminal action is in progress.")); }
     let stop = start_driving(host_id, pane_id);
     let picker = Picker { host, id: host_id, pane: pane_id, pid, point: &point, until: now_ms() + 45_000 };
+    let start = now_ms();
     let result = picker.run().await;
+    let restored = now_ms();
     stop();
     nudge(host_id, pane_id);
-    result
+    result?;
+    let refreshed = super::super::transition::refresh(host_id, pane_id, super::super::transition::RefreshOptions {
+        agent: Some(point.agent), rewound: true, ..Default::default()
+    }).await?;
+    if let inyon_protocol::ServerMsg::ChatReset { items, .. } = refreshed.reset {
+        if items.iter().any(|i| matches!(i, inyon_protocol::ChatItem::User { uuid, ts, .. }
+            if uuid == &point.message && ts == &point.ts)) {
+            return Err(http(409, "The terminal restored the draft but the reader still has the previous history. Refresh to check."));
+        }
+    }
+    crate::platform::console::log(&format!("[message-rewind] {host_id} {pane_id} restore={} refresh={}", restored - start, now_ms() - restored));
+    Ok(())
 }
 
 

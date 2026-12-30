@@ -1,5 +1,5 @@
 import { chatKey, type AgentKind, type ScreenState, type ServerMsg } from '@inyon/protocol'
-import { api } from './api.ts'
+import { api, withRetries } from './api.ts'
 import { socket } from './socket.ts'
 import { patchChat, toast, useStore, type ChatState } from './store.ts'
 import { inheritReadingPosition } from './readingPosition.ts'
@@ -91,7 +91,7 @@ function applySnapshot(host: string, pane: string, result: RefreshedConversation
   })
 }
 
-async function finish(host: string, pane: string, operation: ClearingConversation) {
+async function finish(host: string, pane: string, operation: ClearingConversation, snapshot?: RefreshedConversation) {
   const key = chatKey(host, pane)
   const target = operation.target ?? pane
   patchChat(key, () => ({ clearing: { ...operation, phase: 'refreshing' } }))
@@ -103,7 +103,10 @@ async function finish(host: string, pane: string, operation: ClearingConversatio
       operation.onReady?.(target)
       return true
     }
-    const result = await api.refreshConversation(host, target, operation.options)
+    const read = () => api.refreshConversation(host, target, operation.options)
+    const result = snapshot?.reset?.key === chatKey(host, target) &&
+      (!operation.options.session || snapshot.reset.info.sessionId === operation.options.session)
+      ? snapshot : await (operation.messageFork || operation.options.rewound ? withRetries(read) : read())
     if (!current(key, operation) || operation.reconnect && !reachable(host)) return false
     applySnapshot(host, target, result, operation.reconnect)
     patchChat(key, () => ({ clearing: undefined, rewindFlow: operation.rewind && !!result.screen.prompt }))
@@ -126,7 +129,8 @@ export async function changeConversation(
   try {
     const result = await action()
     if (result && typeof result === 'object' && 'pane' in result && typeof result.pane === 'string') operation.target = result.pane
-    return await finish(host, pane, operation)
+    const snapshot = result && typeof result === 'object' && 'snapshot' in result ? result.snapshot as RefreshedConversation : undefined
+    return await finish(host, pane, operation, snapshot)
   } catch (e) {
     if (operation.messageFork && !operation.target && current(key, operation)) {
       // No new pane to refresh. Never retry the mutation or refresh the source as the fork.

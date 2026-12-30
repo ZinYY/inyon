@@ -2682,28 +2682,42 @@ pub async fn fork_before(host_id: &str, pane_id: &str, mut point: ForkPoint) -> 
     let start = now_ms();
     let mut result = message_fork(host_id, pane_id, point, false).await?;
     let launched = now_ms();
+    let target = result["pane"].as_str().ok_or_else(|| http(409, "Missing fork target."))?.to_owned();
+    let child = result["sessionId"].as_str().map(str::to_owned);
+    // Discovery belongs to the hub even when there is no browser watching.
+    let ready = super::transition::refresh(host_id, &target, super::transition::RefreshOptions {
+        agent: Some(kind), session: child.clone(), fresh_fork: true, allow_prompt: true, ..Default::default()
+    }).await;
+    let discovered = now_ms();
+    let live = registry().pane_agent(host_id, &target);
+    let verified = live.as_ref().is_some_and(|a| a.kind == kind && a.session_id.as_deref() != Some(source.as_str())
+        && child.as_ref().is_none_or(|s| a.session_id.as_ref() == Some(s)));
+    if verified && ready.is_ok() { result["ready"] = json!(true); }
     if let Some(text) = edit {
-        let target = result["pane"].as_str().unwrap().to_owned();
-        let child = result["sessionId"].as_str().map(str::to_owned);
         let send = async {
-            // A new Claude/AGY conversation can acquire its first ID on send.
-            let ready = super::transition::refresh(host_id, &target, super::transition::RefreshOptions {
-                agent: Some(kind), session: child.clone(), fresh_fork: true, allow_prompt: true, ..Default::default()
-            }).await?;
-            let live = registry().pane_agent(host_id, &target);
-            if !live.is_some_and(|a| a.kind == kind && a.session_id.as_deref() != Some(source.as_str())
-                && child.as_ref().is_none_or(|s| a.session_id.as_ref() == Some(s)))
-                || ready.screen.working || ready.screen.prompt.is_some() || ready.screen.dialog.is_some()
+            let ready = ready?;
+            if !verified || ready.screen.working || ready.screen.prompt.is_some() || ready.screen.dialog.is_some()
                 || ready.screen.input_visible != Some(true) || nonempty(&ready.screen.draft) {
                 return Err(http(409, "Check the new terminal before sending the edited message."));
             }
-            send_message(host_id, &target, &text, true, None, false, false).await
+            // Hand off to the existing per-pane send lane. Return as soon
+            // as the ledger owns this exact edit, not after a second scan for
+            // its transcript record. The new page renders the live receipt.
+            let id = crate::ids::random_uuid();
+            let (h, t, rid) = (host_id.to_owned(), target.clone(), id.clone());
+            let task = spawn_task(async move { send_and_follow(&h, &t, &text, true, rid, false, false).await });
+            loop {
+                if let Some(outcome) = task.value() { return outcome; }
+                if watchers().get(host_id, &target).delivery(&id).is_some() { return Ok(()); }
+                sleep(20).await;
+            }
         }.await;
         // Once created, always return the new pane. Neither a failed send nor a
         // refresh retry may fork twice or fall back to sending in the source.
         if let Err(e) = send { result["sendError"] = json!(e.to_string()); }
     }
-    crate::platform::console::log(&format!("[message-fork] {host_id} {pane_id} launch={} edit={}", launched - start, now_ms() - launched));
+    if let Some(w) = watchers().peek(host_id, &target) { w.idle_later(); }
+    crate::platform::console::log(&format!("[message-fork] {host_id} {pane_id} launch={} discovery={} send={}", launched - start, discovered - launched, now_ms() - discovered));
     Ok(result)
 }
 
@@ -2746,13 +2760,28 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     let pid = proc.as_ref().map(|p| p.pid);
     let cwd = proc.as_ref().and_then(|p| p.cwd.clone()).unwrap_or_else(|| found.pane.cwd.clone());
     let name = format!("{}_fork", found.session.name);
+    let posix = matches!(host.config().kind, inyon_protocol::HostKind::Ssh | inyon_protocol::HostKind::Local)
+        && registry().get(host_id).is_some_and(|r| matches!(r.borrow().state.os.as_deref(), Some("Linux" | "Darwin")));
     // Independent reads used only to launch the child. Overlap the SSH round trips.
     let (bin, tokens, proxy) = if check_only {
         (String::new(), None, String::new())
     } else if let Some(pid) = pid {
-        let (bin, tokens, proxy) = futures_util::future::join3(
-            active_bin(&host, kind, Some(pid)), argv(&host, pid), fork_proxy_environment(&host, pid)
-        ).await;
+        let resolve = async {
+            if posix {
+                // Avoid starting a second interactive login shell or probing
+                // /proc on macOS when the executable is already on PATH.
+                let exe = kind.def().launch.split_whitespace().next().unwrap_or_default().to_owned();
+                let q = shq(&exe);
+                if let Ok(r) = host.run(&format!(r#"{PATHS}; p=$(readlink /proc/{}/exe 2>/dev/null); if [ "${{p##*/}}" = {q} ]; then echo "$p"; else command -v {q}; fi"#, fmt_number(pid.trunc()))).await {
+                    let path = r.stdout.jtrim();
+                    if r.code == 0 && path.starts_with('/') && !path.contains('\n') { return Ok(shq(path)); }
+                }
+            }
+            active_bin(&host, kind, Some(pid)).await
+        };
+        let mac = registry().get(host_id).is_some_and(|r| r.borrow().state.os.as_deref() == Some("Darwin"));
+        let args = async { if mac { None } else { argv(&host, pid).await } };
+        let (bin, tokens, proxy) = futures_util::future::join3(resolve, args, fork_proxy_environment(&host, pid)).await;
         (bin?, tokens, proxy)
     } else { (active_bin(&host, kind, None).await?, None, String::new()) };
     let binary = if let Some(exe) = bin.strip_prefix("& '").and_then(|s| s.strip_suffix('\'')) {
@@ -2805,12 +2834,24 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
         }
     }
     let line = fork_launch_line(&cmd, &bin, &proxy);
-    let target = launch(host_id, &LaunchOpts { name: Some(name), cwd: Some(cwd), ..Default::default() }).await?;
+    let target = if posix {
+        // No remote installation. Keep launch text on stdin and perform the
+        // prompt check and paste on the machine that owns the new tmux pane.
+        let payload = json!({"name":name, "cwd":tmux_literal(&cwd, false), "line":line, "source":pane_id});
+        let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" -c {}; fi; done; exit 1"#, shq(include_str!("fork_launch.py")));
+        let r = host.exec(&command, ExecOptions::input(payload.to_string().into_bytes()).with_timeout(16000)).await?;
+        if r.code != 0 { return Err(http(409, r.stderr.jtrim())); }
+        r.stdout.jtrim().to_owned()
+    } else {
+        launch(host_id, &LaunchOpts { name: Some(name), cwd: Some(cwd), ..Default::default() }).await?
+    };
     if target == pane_id || !re!(r"^%[0-9]+(\.[0-9]+)?$").is_match(&target) {
         return Err(http(409, "Could not verify the new terminal"));
     }
-    shell_ready(&host, &target, 8000).await?;
-    type_into(&host, &target, &line, true).await?;
+    if !posix {
+        shell_ready(&host, &target, 8000).await?;
+        type_into(&host, &target, &line, true).await?;
+    }
     registry().refresh(host_id, 100);
     Ok(json!({"pane":target, "sessionId":child}))
 }

@@ -740,8 +740,8 @@ pub fn add(routes: &mut Routes) {
         routes,
         "/api/hosts/:id/panes/:pane/fork-before",
         vec![(M::POST, h(|mut r| async move {
-            let point = serde_json::from_value(r.body().await?).map_err(|_| http(400, "Invalid fork point"))?;
-            Ok(json_of(&actions::fork_before(&id(&r), &pane(&r), point).await?))
+            let body = r.body().await?;
+            message_action(id(&r), pane(&r), body, false).await
         }))],
     );
     guarded(
@@ -1029,8 +1029,7 @@ pub fn add(routes: &mut Routes) {
             h(|mut r| async move {
                 let b = r.body().await?;
                 if b.get("message").is_some() || b.get("sessionId").is_some() || b.get("agent").is_some() {
-                    let point = serde_json::from_value(b).map_err(|_| http(400, "Invalid rewind point"))?;
-                    actions::rewind_message(&id(&r), &pane(&r), point).await?;
+                    return message_action(id(&r), pane(&r), b, true).await;
                 } else {
                     let text = as_str(field(&b, "text")?);
                     actions::codex_rewind(&id(&r), &pane(&r), text.as_deref()).await?;
@@ -1081,6 +1080,46 @@ pub fn add(routes: &mut Routes) {
         )],
     );
     crate::organize_routes::add(routes);
+}
+
+// The task is owned by the Hub. A dropped HTTP response must not repeat a
+// terminal action, even when an error came after creating the new pane.
+async fn message_action(host: String, pane: String, body: Value, rewind: bool) -> HubResult<Resp> {
+    let rid = match body.get("requestId") {
+        Some(Value::String(s)) if inyon_core::re!(r"^[a-zA-Z0-9_-]{1,128}$").is_match(s) => s.clone(),
+        Some(_) => return Err(http(400, "Invalid action id")),
+        None => inyon_core::ids::random_uuid(),
+    };
+    let key = inyon_core::js::stringify(&json!(["message-action", host, pane, rid]));
+    let identity = inyon_core::js::stringify(&json!([rewind, body]));
+    let point = serde_json::from_value(body).map_err(|_| http(400, "Invalid message action"))?;
+    let (h, p) = (host.clone(), pane.clone());
+    let mut result = send_once(&key, &identity, move || Box::pin(async move {
+        let outcome = if rewind {
+            actions::rewind_message(&h, &p, point).await.map(|_| json!({"ok":true, "ready":true}))
+        } else {
+            actions::fork_before(&h, &p, point).await
+        };
+        // Resolve as a receipt on either outcome. Keep snapshots and user
+        // text out of this cache, and persist only the request digest.
+        Ok(outcome.unwrap_or_else(|err| json!({"failure":err.message, "status":err.status.unwrap_or(409)})))
+    })).await?.ok_or_else(|| http(409, "Hub restarted after this action. Check the conversation before retrying."))?;
+    if let Some(error) = result["failure"].as_str() {
+        return Err(http(result["status"].as_u64().unwrap_or(409) as u16, error));
+    }
+    if result["ready"] == true {
+        let target = result["pane"].as_str().unwrap_or(&pane);
+        if let Some(w) = inyon_core::claude::watcher::watchers().peek(&host, target) {
+            let expected = result["sessionId"].as_str();
+            if expected.is_none() || w.info().session_id.as_deref() == expected {
+                if let Some(reset) = w.snapshot() {
+                    let draft = inyon_core::claude::drafts::get_draft(&inyon_protocol::chat_key(&host, target));
+                    result["snapshot"] = json!({"reset":reset, "screen":w.screen(), "draft":draft});
+                }
+            }
+        }
+    }
+    Ok(json_of(&result))
 }
 
 async fn send(mut r: Req) -> HubResult<Resp> {
