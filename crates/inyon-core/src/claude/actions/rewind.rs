@@ -4,7 +4,10 @@ use super::*;
 use super::super::{branch, driving::is_driving, screen::unstyle};
 
 fn label_matches(label: &str, prompt: &str) -> bool {
-    let label = squash(label.trim_end_matches('…'));
+    // AGY truncates long picker entries with three ASCII dots. Only trim
+    // a trailing marker, never ellipses embedded in a prompt.
+    let label = label.trim_end();
+    let label = squash(label.strip_suffix("...").unwrap_or(label).trim_end_matches('…'));
     let prompt = squash(prompt);
     !label.is_empty() && !prompt.is_empty() && (prompt.starts_with(&label) || label.starts_with(&prompt))
 }
@@ -213,10 +216,17 @@ impl Picker<'_> {
             }
             return Err(error);
         }
-        self.keys(&["Enter"]).await?;
+        // Send the confirmed Enter once. For SSH, capture the first redraw
+        // in the same round trip. Subsequent attempts are strictly read-only.
+        let first = self.move_and_capture("Enter").await?;
         for poll in 0..34 {
-            sleep(match poll { 0 => 65, 1 => 90, _ => 150 }).await;
-            let screen = current_screen(self.id, self.pane).await?;
+            let screen = if poll == 0 && !first.is_empty() {
+                let width = registry().find_pane(self.id, self.pane).and_then(|f| width_of(&f.pane));
+                crate::hosts::registry::parse_host_screen(self.id, &first, width, p.agent)
+            } else {
+                sleep(match poll { 0 => 65, 1 => 90, _ => 150 }).await;
+                current_screen(self.id, self.pane).await?
+            };
             if ready(&screen) && input_shown(&screen, target, true) {
                 self.verify()?;
                 if p.agent == AgentKind::Antigravity && p.message == "s0" {
@@ -313,5 +323,9 @@ mod tests {
         assert!(label_matches(&selected, "San Diego sunsets near the beach"));
         assert!(!label_matches(&selected, "San Diego parks"));
         assert!(!label_matches("…", "San Diego?"));
+        assert!(!label_matches("...", "San Diego?"));
+        assert!(label_matches("Which San Diego beach is good for a sunset walk? One name is enough, no tools...",
+            "Which San Diego beach is good for a sunset walk? One name is enough, no tools please."));
+        assert!(!label_matches("San Diego... walk", "San Diego beach"));
     }
 }

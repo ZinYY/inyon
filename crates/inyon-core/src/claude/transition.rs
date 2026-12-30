@@ -52,6 +52,14 @@ fn codex_launch_failed(lines: &[String]) -> bool {
         super::screen::unstyle(line).text.trim_start().starts_with("Error: account/read failed:"))
 }
 
+fn codex_resume_locked(lines: &[String]) -> bool {
+    let tail: Vec<_> = lines.iter().rev().map(|line| super::screen::unstyle(line).text)
+        .filter(|s| !s.trim().is_empty()).take(3).collect();
+    tail.len() == 3 && tail[0].trim().starts_with("r retry") && tail[0].contains("f fork")
+        && tail[1].trim() == "Close it there and press R to continue here."
+        && tail[2].trim().trim_start_matches('🔒').trim() == "This conversation is open in another app"
+}
+
 pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResult<RefreshedConversation> {
     let deadline = now_ms() + 90_000;
     let mut stable = 0;
@@ -147,10 +155,14 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         if fast && !matches {
             // The child may have exited before publishing a thread. Only
             // inspect the new shell. Never paste into it or repeat creation.
-            if options.fresh_fork && options.agent == Some(AgentKind::Codex) && agent.is_none() {
+            if options.fresh_fork && options.agent == Some(AgentKind::Codex)
+                && agent.is_none_or(|a| a.kind == AgentKind::Codex && a.session_id.is_none()) {
                 let machine = registry().host(host)?;
                 if let Ok(frames) = crate::tmux::tmux::capture_panes(&machine, &[pane.to_owned()]).await {
-                    if frames.get(pane).is_some_and(|lines| codex_launch_failed(lines)) {
+                    if frames.get(pane).is_some_and(|lines| codex_resume_locked(lines)) {
+                        return Err(http(422, format!("Fork created in {pane}, but Codex says it is open in another app. Check the new terminal before retrying.")));
+                    }
+                    if agent.is_none() && frames.get(pane).is_some_and(|lines| codex_launch_failed(lines)) {
                         return Err(http(422, format!("Fork created in {pane}, but Codex could not connect to the account service. Check the new terminal before retrying.")));
                     }
                 }
@@ -229,6 +241,11 @@ mod tests {
     fn a_failed_codex_launch_is_distinct_from_a_startup_hint() {
         assert!(codex_launch_failed(&["Error: account/read failed: workspace routing discovery failed".to_owned(), "$ ".to_owned()]));
         assert!(!codex_launch_failed(&["› Error: account/read failed:".to_owned()]));
+        let mut lock = ["🔒  This conversation is open in another app", "Close it there and press R to continue here.",
+            " r retry   f fork   ←/esc command center   ⌃c/q exit"].map(str::to_owned);
+        assert!(codex_resume_locked(&lock));
+        lock[2] = "› Ask Codex to do anything".into();
+        assert!(!codex_resume_locked(&lock));
     }
 
     #[test]
