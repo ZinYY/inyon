@@ -1290,8 +1290,17 @@ fn activity_command(id: &str, native_tmux: bool) -> String {
     // Do not use refresh-client -A off: it can stop tmux reading the actual pane.
     // no-output affects only this observer. Native clients and Terminal keep all output.
     // PSmux doesn't implement native tmux format subscriptions.
-    let suffix = if native_tmux { ",no-output \\; refresh-client -B 'inyon:%*:#{window_activity}'" } else { "" };
-    format!(r#"exec tmux $([ "$(command -v tmux)" = tmux ] || echo -u) -C attach-session -t {} -f ignore-size{}"#, shq(id), suffix)
+    let target = shq(id);
+    if !native_tmux {
+        return format!(r#"exec tmux $([ "$(command -v tmux)" = tmux ] || echo -u) -C attach-session -t {target} -f ignore-size"#);
+    }
+    // The server can predate the installed client. Older tmux control-mode
+    // subscription timers can crash on session teardown. Keep structural
+    // notifications and the regular activity poll, without streaming raw bytes.
+    format!(r#"case "$(tmux display-message -p -t {target} '#{{version}}' 2>/dev/null)" in
+    3.[789]*|[4-9].*) exec tmux -u -C attach-session -t {target} -f ignore-size,no-output \; refresh-client -B 'inyon:%*:#{{window_activity}}' ;;
+    *) exec tmux -u -C attach-session -t {target} -f ignore-size,no-output ;;
+esac"#)
 }
 
 fn activity_pane(line: &str) -> Option<&str> {
@@ -1319,6 +1328,10 @@ mod tests {
         assert!(cmd.contains("ignore-size,no-output"));
         assert!(cmd.contains("refresh-client -B 'inyon:%*:#{window_activity}'"));
         assert!(!cmd.contains("read-only"));
+        assert!(cmd.contains("#{version}"));
+        let fallback = cmd.split_once("\n    *)").unwrap().1;
+        assert!(fallback.contains("ignore-size,no-output"));
+        assert!(!fallback.contains("refresh-client"));
         assert!(!activity_command("$2", false).contains("no-output"));
     }
 

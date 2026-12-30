@@ -145,7 +145,14 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         if matches && (stopped || screen_ready(&screen, &options)) {
             stable = if previous == identity { stable + 1 } else { 1 };
             previous = identity.clone();
-            if stable >= (if fast { 2 } else { 3 }) {
+            // For a brand new native fork we have two independent observations:
+            // discovery by the exact child ID, then a fresh terminal capture.
+            // Recheck PID + ID after the reader has caught up below.
+            let verified_child = fast && options.fresh_fork && options.session.is_some()
+                && agent.is_some_and(|a| a.session_id == options.session
+                    && a.transcript_path.as_deref().is_some_and(|path| !path.is_empty()))
+                && screen.input_visible == Some(true) && screen.prompt.is_none() && screen.dialog.is_none();
+            if verified_child || stable >= (if fast { 2 } else { 3 }) {
                 let prompt = screen.prompt.is_some() || screen.dialog.is_some();
                 let switched_reader = agent.is_some_and(|a| already_refreshing(options.different_from.as_deref(), a.session_id.as_deref(),
                     a.transcript_path.as_deref().is_some_and(|path| w.reading_transcript(path))));

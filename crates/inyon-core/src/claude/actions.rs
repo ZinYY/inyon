@@ -2716,15 +2716,40 @@ pub async fn fork_before(host_id: &str, pane_id: &str, mut point: ForkPoint) -> 
                 || ready.screen.input_visible != Some(true) || nonempty(&ready.screen.draft) {
                 return Err(http(409, "Check the new terminal before sending the edited message."));
             }
-            // Hand off to the existing per-pane send lane. Return as soon
-            // as the ledger owns this exact edit, not after a second scan for
-            // its transcript record. The new page renders the live receipt.
+            // A newly resumed agy can display a first-run hint over its composer.
+            // Only dismiss this exact noninteractive banner on our own new pane.
+            if kind == AgentKind::Antigravity {
+                let host = registry().host(host_id)?;
+                let lines = screen_lines(&host, &target).await?;
+                let tail: Vec<_> = lines.iter().rev().filter(|s| !s.trim().is_empty()).take(10)
+                    .map(|s| super::screen::unstyle(s).text).collect();
+                if tail.iter().any(|l| l.trim() == "┃ Auto is now the default agent mode")
+                    && tail.iter().any(|l| l.trim() == "┃ esc to dismiss") {
+                    let current = current_screen(host_id, &target).await?;
+                    if current.working || current.input_visible != Some(true) || nonempty(&current.draft)
+                        || current.prompt.is_some() || current.dialog.is_some() {
+                        return Err(http(409, "Check the new Antigravity prompt before sending."));
+                    }
+                    send_keys(&host, &target, &["Escape"]).await?;
+                    sleep(140).await;
+                }
+            }
+            if !registry().pane_agent(host_id, &target).is_some_and(|a| live.as_ref().is_some_and(|prev|
+                prev.pid == a.pid && a.kind == kind && prev.session_id == a.session_id)) {
+                return Err(http(409, "The new conversation changed before sending."));
+            }
+            // Hand off to the same per-pane lane as a normal send. For agy
+            // wait for actual submission so a swallowed startup paste restores
+            // the edited draft and error instead of reporting an empty fork.
             let id = crate::ids::random_uuid();
             let (h, t, rid) = (host_id.to_owned(), target.clone(), id.clone());
             let task = spawn_task(async move { send_and_follow(&h, &t, &text, true, rid, false, false).await });
             loop {
                 if let Some(outcome) = task.value() { return outcome; }
-                if watchers().get(host_id, &target).delivery(&id).is_some() { return Ok(()); }
+                if watchers().get(host_id, &target).delivery(&id).is_some_and(|d|
+                    kind != AgentKind::Antigravity || matches!(d.state, SendStatus::Sent | SendStatus::Queued | SendStatus::Delivered)) {
+                    return Ok(());
+                }
                 sleep(20).await;
             }
         }.await;
@@ -2853,6 +2878,11 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
         if let Some(model) = status.and_then(|s| s.model_id.as_deref()).filter(|s| !s.is_empty()) {
             cmd.push_str(&format!(" --model {}", shq(model)));
         }
+    }
+    // Only this invocation skips the optional update picker. It can otherwise
+    // intercept a resumed fork before the CLI even publishes its thread ID.
+    if kind == AgentKind::Codex && !cmd.contains("check_for_update_on_startup") {
+        cmd.push_str(" -c check_for_update_on_startup=false");
     }
     let line = fork_launch_line(&cmd, &bin, &proxy);
     let psmux = on_psmux(host_id) && !crate::tmux::herdr::enabled(&host);

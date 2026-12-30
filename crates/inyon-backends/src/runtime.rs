@@ -31,6 +31,17 @@ impl Runtime for TokioRuntime {
     }
 }
 
+// Cancelling a reader drops its retry guard. Once main has finished, that
+// guard cannot schedule a new timer or local task on the stopped event loop.
+struct Stopped;
+impl Runtime for Stopped {
+    fn spawn(&self, _: LocalBoxFuture<'static, ()>) {}
+    fn sleep(&self, _: u64) -> LocalBoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn now_ms(&self) -> u64 { TokioRuntime.now_ms() }
+}
+
 /// Runs `main` as the core on this thread until it ends: a current-thread runtime with IO, time
 /// and child processes, a `LocalSet` for the core's tasks, and [`TokioRuntime`] installed. Tasks
 /// still running when `main` returns are dropped with the runtime, and blocking calls still in
@@ -43,6 +54,7 @@ pub fn run_core<F: Future>(main: impl FnOnce() -> F) -> F::Output {
         install(Rc::new(TokioRuntime));
         main().await
     });
+    install(Rc::new(Stopped));
     drop(local);
     tokio.shutdown_background();
     out
@@ -130,4 +142,25 @@ pub fn core_thread(init: impl FnOnce() + Send + 'static) -> (CoreHandle, JoinHan
         })
         .expect("the core's thread");
     (CoreHandle { tx }, thread)
+}
+
+#[test]
+fn cancelling_a_reader_cannot_schedule_a_retry_after_shutdown() {
+    use inyon_core::platform::rt;
+    struct Retry(Rc<std::cell::Cell<bool>>);
+    impl Drop for Retry {
+        fn drop(&mut self) {
+            let _timer = rt::set_timeout(10, || panic!("retry ran after shutdown"));
+            self.0.set(true);
+        }
+    }
+    let cancelled = Rc::new(std::cell::Cell::new(false));
+    let retry = Retry(cancelled.clone());
+    run_core(|| async move {
+        rt::spawn(async move {
+            let _retry = retry;
+            std::future::pending::<()>().await;
+        });
+    });
+    assert!(cancelled.get());
 }
