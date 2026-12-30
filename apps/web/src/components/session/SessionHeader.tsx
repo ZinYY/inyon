@@ -40,9 +40,10 @@ function UsageChip({ s, onOpen }: { s: SessionModel; onOpen: () => void }) {
   const { status, info } = s
   const ctx = contextOf(status, info)
   const five = quotaOf(status?.fiveHour, s.agent)
+  const [inspect, setInspect] = useState(false)
   const stopped = s.ref?.pane.agent?.statusStopped
   return (
-    <div className="group/usage relative">
+    <div className="group/usage relative" onMouseEnter={() => setInspect(true)} onMouseLeave={() => setInspect(false)} onFocus={() => setInspect(true)} onBlur={() => setInspect(false)}>
       <button
         type="button"
         onClick={onOpen}
@@ -56,7 +57,7 @@ function UsageChip({ s, onOpen }: { s: SessionModel; onOpen: () => void }) {
       {/* visibility goes with the opacity, so the card fades out as well as in; leaving is the quicker of the two */}
       <div className="pointer-events-none invisible absolute right-0 top-full z-30 w-[290px] pt-2 opacity-0 transition-[opacity,visibility] duration-(--dur-exit) ease-in group-hover/usage:pointer-events-auto group-hover/usage:visible group-hover/usage:opacity-100 group-hover/usage:duration-(--dur-small) group-hover/usage:ease-out-soft group-focus-within/usage:visible group-focus-within/usage:opacity-100 group-focus-within/usage:duration-(--dur-small) group-focus-within/usage:ease-out-soft max-md:hidden">
         <div className="rounded-3xl border border-line bg-elev p-4 shadow-float">
-          <UsageSummary status={status} info={info} agentInfo={s.ref?.pane.agent} integration={s.ref?.host.agyIntegration} />
+          <UsageSummary lookup={inspect && s.ref ? { host: s.ref.host.config.id, pane: s.ref.pane.id } : undefined} status={status} info={info} agentInfo={s.ref?.pane.agent} integration={s.ref?.host.agyIntegration} />
         </div>
       </div>
     </div>

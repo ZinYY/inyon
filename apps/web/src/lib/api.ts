@@ -448,6 +448,7 @@ export const api = {
   refresh: () => request<{ ok: true }>('POST', '/api/refresh', undefined, 15_000),
   commands: (host: string, pane: string) => request<SlashCommand[]>('GET', `${panePath(host, pane)}/commands`),
   models: (host: string, pane: string) => request<AgentCatalog>('GET', `${panePath(host, pane)}/models`, undefined, 25_000),
+  usageAccount: (host: string, pane: string) => request<{ account: string | null; agent: string; pid: number; sessionId?: string | null } | null>('GET', `${panePath(host, pane)}/usage-account`, undefined, 25_000),
   files: (host: string, pane: string) => request<{ cwd: string; files: string[] }>('GET', `${panePath(host, pane)}/files`),
   /** the session's folder, read only: one folder's entries, or one file to look at */
   dir: (host: string, pane: string, path: string) => request<{ cwd: string; path: string; entries: DirEntry[] }>('GET', `${panePath(host, pane)}/dir${qs({ path })}`, undefined, 20_000),

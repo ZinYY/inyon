@@ -142,7 +142,34 @@ export function StoppedNote({ host, pane, compact }: { host: string; pane: strin
 }
 
 /** Compact usage for the header's hover card: everything at a glance. */
-export function UsageSummary({ status, info, agentInfo, integration }: { status?: AgentStatus; info?: ChatInfo; agentInfo?: AgentPaneInfo; integration?: HostState['agyIntegration'] }) {
+const supportsAccount = (kind?: AgentKind) => kind === 'claude' || kind === 'codex' || kind === 'antigravity'
+
+// Never put an address in the shared session store or browser storage.
+const lookups = new Map<string, ReturnType<typeof api.usageAccount>>()
+function AccountRow({ host, pane, agentInfo }: { host: string; pane: string; agentInfo: AgentPaneInfo }) {
+  const { kind, pid, sessionId } = agentInfo
+  const key = JSON.stringify([host, pane, kind, pid, sessionId])
+  const [result, setResult] = useState<{ key: string; label: string }>()
+  useEffect(() => {
+    let live = true
+    const timer = setTimeout(() => {
+      let request = lookups.get(key)
+      if (!request) {
+        request = api.usageAccount(host, pane).finally(() => lookups.delete(key))
+        lookups.set(key, request)
+      }
+      void request.catch(() => null).then(value => {
+        if (!live) return
+        const matches = value?.agent === kind && value.pid === pid && (value.sessionId ?? undefined) === sessionId
+        setResult({ key, label: (matches && value?.account) || 'Unavailable' })
+      })
+    }, 160)
+    return () => { live = false; clearTimeout(timer) }
+  }, [host, pane, key, kind, pid, sessionId])
+  return <div className="break-all text-[12.5px] text-fg-2">Account: {result?.key === key ? result.label : '…'}</div>
+}
+
+export function UsageSummary({ status, info, agentInfo, integration, lookup }: { lookup?: { host: string; pane: string }; status?: AgentStatus; info?: ChatInfo; agentInfo?: AgentPaneInfo; integration?: HostState['agyIntegration'] }) {
   const ctx = contextOf(status, info)
   const cost = status?.costUsd ?? info?.stats.costUsd
   const dur = status?.durationMs ?? info?.stats.durationMs
@@ -160,6 +187,7 @@ export function UsageSummary({ status, info, agentInfo, integration }: { status?
           {!!info?.stats.compactions && ` · compacted ${info.stats.compactions}×`}
         </div>
       </div>
+      {lookup && agentInfo && supportsAccount(agent) && <AccountRow {...lookup} agentInfo={agentInfo} />}
       {(status?.fiveHour || status?.sevenDay || agent === 'antigravity') && (
         <div className="space-y-2.5 border-t border-line pt-3">
           <RateRow label="5-hour" w={status?.fiveHour} agent={agent} />
@@ -227,20 +255,15 @@ export function UsagePanel({ status, info, onCompact, host, agent, agentInfo, pa
         </div>
       </section>
 
-      {accountChanged && !hasLimits && (
-        <section className="rounded-3xl border border-line bg-elev shadow-card p-3.5 text-[12.5px] text-fg-2">
-          <div className="mb-0.5 text-[13.5px] font-semibold text-fg">Plan limits</div>
-          Signed in to a different account since the last report. Its limits show after the next reply.
-        </section>
-      )}
-
-      {(hasLimits || status?.credits || agent === 'antigravity') && (
+      {(hasLimits || status?.credits || supportsAccount(agent) || accountChanged) && (
         <section className="space-y-3.5 rounded-3xl border border-line bg-elev shadow-card p-3.5">
           <div className="flex items-baseline text-[13.5px] font-semibold">
             Plan limits
             {status?.plan && <span className="ml-2 text-[12px] font-normal capitalize text-fg-3">{status.plan}</span>}
             {status?.credits && <span className="ml-auto text-[12px] font-normal text-fg-2">Credits: {status.credits.unlimited ? 'unlimited' : status.credits.balance ?? '—'}</span>}
           </div>
+          {supportsAccount(agent) && host && pane && agentInfo && <AccountRow host={host.config.id} pane={pane} agentInfo={agentInfo} />}
+          {accountChanged && !hasLimits && <div className="text-[12.5px] text-fg-2">Signed in to a different account since the last report. Its limits show after the next reply.</div>}
           <RateRow label="5-hour window" w={status?.fiveHour} agent={agent} />
           <RateRow label="Weekly" w={status?.sevenDay} agent={agent} />
         </section>

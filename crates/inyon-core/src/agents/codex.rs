@@ -657,11 +657,15 @@ pub fn codex_title(title: &str, cwd: Option<&str>) -> String {
 /// session-id footer identifies the foreground thread even though the daemon
 /// owns all writer locks. Only accept a live ID in the footer below the composer.
 pub fn codex_footer_thread(lines: &[String], owned: &[String]) -> Option<String> {
+    displayed_thread(lines).filter(|id| owned.contains(id))
+}
+
+pub(crate) fn displayed_thread(lines: &[String]) -> Option<String> {
     let clean: Vec<_> = lines.iter().map(|l| crate::claude::screen::unstyle(l).text).collect();
     let (_, footer) = crate::claude::screen::codex_composer_footer(&clean)?;
     let line = clean[footer].trim();
     let m = re!(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?: · | …$|$)").captures(line)?;
-    owned.iter().find(|id| id.as_str() == &m[1]).cloned()
+    Some(m[1].to_owned())
 }
 
 /// A wide Codex TUI displays the parent and its attached side thread together.

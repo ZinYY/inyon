@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
+import { api } from '../../lib/api.ts'
 import { screen } from '@testing-library/react'
 import { contextOf, contextDescription, quotaOf, quotaLabel, UsagePanel, UsageSummary } from './Usage.tsx'
 import { chatInfo, host } from '../../test/fixtures.ts'
@@ -57,4 +58,23 @@ test('a native agy update replaces the waiting state with context and both quota
   expect(screen.getByText('70% remaining')).toBeTruthy()
   expect(screen.queryByText(/this session has not reported usage yet/)).toBeNull()
   expect(screen.getByText(/Last agy status/)).toBeTruthy()
+})
+
+test('plan limits shows an account without quota data and ignores another session', async () => {
+  const lookup = spyOn(api, 'usageAccount')
+  try {
+    const box = host('box')
+    for (const kind of ['claude', 'codex', 'antigravity'] as const) {
+      const account = kind === 'claude' ? 'API based' : 'walker@example.org'
+      const sessionId = kind === 'antigravity' ? 'different' : 'trip'
+      lookup.mockResolvedValueOnce({ pid: 7, agent: kind, sessionId, account })
+      const view = await renderSettled(<UsagePanel host={box} pane="%7" agent={kind}
+        agentInfo={{ pid: 7, kind, sessionId: 'trip', state: 'idle' }} />)
+      expect(await screen.findByText('Account: ' + (sessionId === 'trip' ? account : 'Unavailable'))).toBeTruthy()
+      view.unmount()
+    }
+    expect(lookup).toHaveBeenCalledTimes(3)
+  } finally {
+    lookup.mockRestore()
+  }
 })

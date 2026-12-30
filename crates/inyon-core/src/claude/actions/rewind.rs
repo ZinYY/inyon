@@ -3,6 +3,36 @@
 use super::*;
 use super::super::{branch, driving::is_driving, screen::unstyle};
 
+// A restored Claude paste may contain a native folded middle and matching
+// paste delimiters. Only use this evidence after a verified picker action.
+fn restored_claude_paste(draft: &str, expected: &str) -> bool {
+    let Some((open, rest)) = draft.trim().split_once('\n') else { return false; };
+    let Some((body, close)) = rest.rsplit_once('\n') else { return false; };
+    if !re!(r#"^<pasted_content id="[A-Za-z0-9_-]+">$"#).is_match(open)
+        || close.trim() != open.replacen('<', "</", 1) { return false; }
+    let marker = re!(r"\[\.\.\.Truncated text #\d+ \+([1-9]\d*) lines?\.\.\.\]");
+    let Some(m) = marker.captures(body) else { return squash(body) == squash(expected); };
+    let span = m.get(0).unwrap();
+    let head = squash(&body[..span.start()]);
+    let tail = squash(&body[span.end()..]);
+    let full = squash(expected);
+    head.chars().count() >= 32 && tail.chars().count() >= 32
+        && head.len() + tail.len() < full.len()
+        && full.starts_with(&head) && full.ends_with(&tail)
+        && m[1].parse::<usize>().ok().is_some_and(|n|
+            {
+                // Count lines in the original. A narrow terminal can wrap the
+                // visible marker or its neighbours onto extra screen rows.
+                let mut bytes = 0;
+                let mut hidden = 0;
+                for ch in expected.chars() {
+                    if ch == '\n' && bytes >= head.len() && bytes <= full.len() - tail.len() { hidden += 1; }
+                    if !crate::js::text::is_space(ch) { bytes += ch.len_utf8(); }
+                }
+                n == hidden
+            })
+}
+
 fn label_matches(label: &str, prompt: &str) -> bool {
     // AGY truncates long picker entries with three ASCII dots. Only trim
     // a trailing marker, never ellipses embedded in a prompt.
@@ -118,17 +148,21 @@ impl Picker<'_> {
     // Send one picker movement and read the first frame in a single SSH
     // round trip. Validate every highlight on the Hub before the next key.
     async fn move_and_capture(&self, key: &str) -> HubResult<Vec<String>> {
+        self.move_many(key, 1).await
+    }
+
+    async fn move_many(&self, key: &str, count: usize) -> HubResult<Vec<String>> {
         self.verify()?;
         if crate::tmux::herdr::enabled(&self.host) || (on_psmux(self.id) && key == "Enter")
             || (self.host.config().kind != inyon_protocol::HostKind::Ssh && !on_psmux(self.id)) {
-            self.keys(&[key]).await?;
+            self.keys(&vec![key; count]).await?;
             return Ok(Vec::new());
         }
         let p = shq(self.pane);
         let command = if key == "open" {
             format!("tmux send-keys -t {p} Escape && sleep 0.12 && tmux send-keys -t {p} Escape")
         } else {
-            format!("tmux send-keys -t {p} {}", shq(key))
+            format!("tmux send-keys -t {p} {}", vec![shq(key); count].join(" "))
         };
         let cmd = if on_psmux(self.id) {
             format!("{command} && sleep 0.12 && echo {} && tmux capture-pane -p -e -t {p}", shq(&format!("@@CAP {}",self.pane)))
@@ -189,11 +223,26 @@ impl Picker<'_> {
         let mut frame = if codex { Vec::new() } else { self.selection(&[], "(current)", std::mem::take(&mut first)).await? };
         // Count from the live tail. Repeated or wrapped labels cannot cause an
         // early stop. Wait for the highlight to move before advancing again.
-        for (index, expected) in steps.iter().enumerate() {
+        let mut index = 0;
+        while index < steps.len() {
             if now_ms() >= self.until { return Err(http(409, "Rewind timed out before confirmation.")); }
+            // Only batch navigation within Claude's read-only picker. No
+            // confirm keys in the batch. Reject a short move even when the
+            // truncated highlight could describe another row in this span.
+            let count = if self.point.agent == AgentKind::Claude && steps.len() - index >= 8 && !crate::tmux::herdr::enabled(&self.host) {
+                (steps.len() - index).min(24)
+            } else { 1 };
+            let end = index + count - 1;
             let next = if codex && index == 0 { std::mem::take(&mut first) }
-                else { self.move_and_capture(if codex { "Left" } else { "Up" }).await? };
-            frame = self.selection(&frame, expected, next).await?;
+                else { self.move_many(if codex { "Left" } else { "Up" }, count).await? };
+            frame = self.selection(&frame, &steps[end], next).await?;
+            if count > 1 {
+                let label = picked(AgentKind::Claude, &frame).unwrap_or_default();
+                if steps[index.saturating_sub(1)..end].iter().any(|s| label_matches(&label, s)) {
+                    return Err(http(409, "Cannot distinguish these rewind points. Use the terminal."));
+                }
+            }
+            index += count;
         }
         let target = steps.last().unwrap();
         if self.point.agent == AgentKind::Claude { self.claude_confirm(target).await?; }
@@ -262,7 +311,8 @@ impl Picker<'_> {
                 sleep(match poll { 0 => 65, 1 => 90, _ => 150 }).await;
                 current_screen(self.id, self.pane).await?
             };
-            if ready(&screen) && input_shown(&screen, target, true) {
+            if ready(&screen) && (input_shown(&screen, target, true)
+                || p.agent == AgentKind::Claude && screen.draft.as_deref().is_some_and(|d| restored_claude_paste(d, target))) {
                 self.verify_restored().await?;
                 if p.agent == AgentKind::Antigravity && p.message == "s0" {
                     watcher.remember_empty_agy(self.pid, &p.session_id, &p.ts);
@@ -348,6 +398,19 @@ mod tests {
             " │ San Diego?", "❯ 1. Restore conversation", "  2. Never mind"].map(str::to_owned);
         assert_eq!(claude_choice(&dialog, "San Diego?"), Some(0));
         assert_eq!(claude_choice(&dialog, "Which park?"), None);
+    }
+
+    #[test]
+    fn restored_fold_checks_both_ends_delimiters_and_line_count() {
+        let head = "Which San Diego park should I visit on Tuesday?";
+        let tail = "Where can I catch the sunset in San Diego?";
+        let draft = format!("<pasted_content id=\"a0\">\n{head}[...Truncated text #1 +2 lines...]{tail}\n</pasted_content id=\"a0\">");
+        let expected = format!("{head}\nBalboa Park\n{tail}");
+        assert!(restored_claude_paste(&draft, &expected));
+        for wrong in [draft.replace("+2", "+1"), draft.replace("Tuesday", "Friday"),
+                      draft.replace("sunset", "bus"), draft.replacen("a0", "b0", 1)] {
+            assert!(!restored_claude_paste(&wrong, &expected));
+        }
     }
 
     #[test]

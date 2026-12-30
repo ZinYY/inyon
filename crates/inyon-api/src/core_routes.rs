@@ -710,6 +710,7 @@ pub fn add(routes: &mut Routes) {
     );
     guarded(routes, "/api/hosts/:id/panes/:pane/commands", vec![(M::GET, h(|r| async move { Ok(json_of(&feat::list_commands(&id(&r), &pane(&r)).await?)) }))]);
     guarded(routes, "/api/hosts/:id/panes/:pane/models", vec![(M::GET, h(|r| async move { Ok(json_of(&models::list_models(&id(&r), &pane(&r)).await?)) }))]);
+    guarded(routes, "/api/hosts/:id/panes/:pane/usage-account", vec![(M::GET, h(|r| async move { Ok(json_of(&actions::usage_account(&id(&r), &pane(&r)).await?)) }))]);
     // the session's folder: its files (read only) and its git working tree
     guarded(routes, "/api/hosts/:id/panes/:pane/dir", vec![(M::GET, h(|r| async move { Ok(json_of(&workspace::list_dir(&id(&r), &pane(&r), &r.q("path")).await?)) }))]);
     guarded(routes, "/api/hosts/:id/panes/:pane/file", vec![(M::GET, h(|r| async move { Ok(json_of(&workspace::read_file(&id(&r), &pane(&r), &r.q("path")).await?)) }))]);

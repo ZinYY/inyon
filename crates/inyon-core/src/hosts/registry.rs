@@ -1506,6 +1506,10 @@ impl Registry {
             Some(home) if proc.kind == AgentKind::Codex => crate::agents::codex::resolve_codex_thread(host, home, pid, proc.started_at, codex_threads.as_deref().unwrap_or(&[])).await,
             _ => None,
         };
+        // The footer can appear one inventory before the writer lock.
+        // A conflicting fallback must never bind this pane to another TUI.
+        let codex_thread = codex_thread.filter(|id| !connection_checked || crate::tmux::herdr::enabled(host)
+            || screens.get(&p.id).and_then(|lines| crate::agents::codex::displayed_thread(lines)).is_none_or(|visible| &visible == id));
         if connection_checked && anchor.as_ref().is_some_and(|a| codex_thread.as_ref() == Some(&a.id)) {
             let mut r = rt.borrow_mut();
             if let Some(a) = r.codex_anchors.get_mut(&pid) {

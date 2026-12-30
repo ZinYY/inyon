@@ -1434,9 +1434,9 @@ fn codex_scrolled_composer(lines: &[String], captured: &[String], width: u32) ->
     let styled = captured.get(bx)?;
     if unicode_width::UnicodeWidthStr::width(first.as_str()) != width as usize
         || !re!(r" {2,}[↑↕]$").is_match(first)
-        || !re!(r"^\x1b\[(?:0;)?1m[›»!]\x1b\[(?:0|22)m").is_match(styled)
+        || !re!(r"^\x1b\[(?:0;)?1m(?:\x1b\[39m)?[›»!]\x1b\[(?:0|22)m").is_match(styled)
         || !re!(r"\x1b\[(?:0;)?2m[↑↕](?:\x1b\[(?:0|22)m)?\s*$").is_match(styled)
-        || lines[bx + 1..].iter().any(|l| (!l.is_empty() && !l.starts_with("  ")) || CX_NAV!().is_match(l))
+        || lines[bx + 1..codex_composer_end(lines, lines.len())].iter().any(|l| (!l.is_empty() && !l.starts_with("  ")) || CX_NAV!().is_match(l))
     { return None; }
     Some((bx, lines.len()))
 }

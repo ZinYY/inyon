@@ -1176,6 +1176,12 @@ fn codex_scrolled_input_still_works_when_windows_hides_the_entire_footer() {
     // tmux may leave the dim style active across a newline.
     lines[2] = native.trim_end_matches("\x1b[0m").to_owned();
     assert_eq!(parse_screen(&lines, Some(120), AgentKind::Codex).draft_clipped.as_deref(), Some("start"));
+    let mut framed = lines.clone();
+    framed[2] = framed[2].replace("\x1b[0;1m", "\x1b[1m\x1b[39m");
+    framed[5] = "─".repeat(120);
+    let state = parse_screen(&framed, Some(120), AgentKind::Codex);
+    assert_eq!(state.draft_clipped.as_deref(), Some("start"));
+    assert_eq!(state.draft.as_deref(), Some("Bring a hat\nRead a page\nEnjoy the breeze"));
     lines[2] = unstyle(&native).text;
     assert_ne!(parse_screen(&lines, Some(120), AgentKind::Codex).input_visible, Some(true));
     lines[2] = native.replace("\x1b[0;2m↑", "↑");

@@ -42,6 +42,38 @@ use crate::platform::rt::{set_timeout, sleep, spawn, spawn_task, Deferred};
 use crate::re;
 use crate::tmux::tmux::{capture_panes, send_keys, type_into};
 
+/// Only queried from the usage panel. Keep identity out of snapshots, logs and push payloads.
+pub async fn usage_account(host_id: &str, pane_id: &str) -> HubResult<Value> {
+    let (host, found) = agent_pane(host_id, pane_id)?;
+    let Some(a) = found.pane.agent.as_ref() else { return Ok(Value::Null); };
+    let kind = a.kind;
+    if !matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity) {
+        return Ok(Value::Null);
+    }
+    let bin = active_bin(&host, kind, Some(f64::from(a.pid))).await?;
+    let binary = if let Some(exe) = bin.strip_prefix("& '").and_then(|s| s.strip_suffix('\'')) {
+        exe.replace("''", "'")
+    } else {
+        bin.trim_matches('\'').to_owned()
+    };
+    let args = json!({"agent":kind,"pid":a.pid,"exe":binary});
+    let mac = registry().get(host_id).is_some_and(|r| r.borrow().state.os.as_deref() == Some("Darwin"));
+    let runner = if mac && kind == AgentKind::Antigravity {
+        format!("-c {} {}", shq(include_str!("mac_acp.py")), shq(pane_id))
+    } else { "-".to_owned() };
+    let cmd = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" {runner} {}; fi; done; exit 1"#, shq(&args.to_string()));
+    let env = include_str!("process_environment.py").split("if __name__").next().unwrap();
+    let script = format!("{env}\n{}", include_str!("account.py"));
+    let r = host.exec(&cmd, ExecOptions::input(script.into_bytes()).with_timeout(15_000)).await?;
+    if r.code != 0 || !registry().pane_agent(host_id, pane_id).is_some_and(|live|
+        live.kind == kind && live.pid == a.pid && live.session_id == a.session_id) {
+        return Ok(Value::Null);
+    }
+    let account = serde_json::from_str::<String>(&r.stdout).ok().filter(|s|
+        s == "API based" || s.len() <= 254 && re!(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$").is_match(s));
+    Ok(json!({"account":account,"pid":a.pid,"agent":kind,"sessionId":a.session_id}))
+}
+
 fn agent_pane(host_id: &str, pane_id: &str) -> HubResult<(Host, FoundPane)> {
     let found = registry().find_pane(host_id, pane_id).ok_or_else(|| http(404, "Pane not found"))?;
     Ok((registry().host(host_id)?, found))
