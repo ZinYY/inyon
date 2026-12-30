@@ -706,6 +706,35 @@ impl Registry {
         found
     }
 
+    /// Rewind may rotate the rollout without changing either PID or thread.
+    /// Resolve just that thread before transferring subscribers to a new reader.
+    pub(crate) async fn refresh_codex_rollout(&self, host_id: &str, pane_id: &str, session: &str, pid: u32) -> HubResult<()> {
+        let Some(rt) = self.get(host_id) else { return Ok(()) };
+        let (host, home) = {
+            let r = rt.borrow();
+            let Some(probe) = r.probe.as_ref() else { return Ok(()) };
+            let home = probe.borrow().home.clone();
+            (r.host.clone(), home)
+        };
+        let Some(path) = crate::agents::codex::find_codex_thread_rollout(&host, &home, session).await?
+            .filter(|path| crate::agents::codex_live::codex_thread_id(path) == session) else { return Ok(()) };
+        let prev = rt.borrow().state.clone();
+        {
+            let mut r = rt.borrow_mut();
+            let Some(a) = panes_mut(&mut r.state.sessions).find(|p| p.id == pane_id).and_then(|p| p.agent.as_mut()) else { return Ok(()) };
+            if a.kind != AgentKind::Codex || a.pid != pid || a.session_id.as_deref() != Some(session)
+                || a.transcript_path.as_deref().is_some_and(|p| p == path || p.starts_with("codex-side:")) { return Ok(()) }
+            a.transcript_path = Some(path);
+            r.cwd_map.remove(&(pid as i64));
+            r.status_cache.remove(&(pid as i64));
+            r.identity_revision += 1;
+            r.state.updated_at = now_ms();
+        }
+        self.diff_notify(&rt, &prev);
+        self.emit(RegistryEvent::Overview);
+        Ok(())
+    }
+
     /// Confirm a Claude conversation switch without scanning unrelated sessions.
     /// This reads Claude's PID record and the kernel start token, never a folder's
     /// newest transcript. An older in-flight inventory cannot overwrite the result.

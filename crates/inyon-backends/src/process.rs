@@ -1,6 +1,6 @@
 //! Port of hosts/process-backend.ts: the hub's machines reached as processes. The local machine
 //! runs commands directly; remote machines go through the system `ssh` binary so ~/.ssh/config,
-//! agents, jump hosts and known_hosts all just work. A ControlMaster socket keeps one connection
+//! agents, jump hosts and known_hosts all just work. Bounded ControlMaster groups share connections
 //! per machine, so each command is cheap.
 
 use std::cell::RefCell;
@@ -25,6 +25,7 @@ const DEFAULT_TIMEOUT_MS: u64 = 20_000;
 /// the TS sets in process.env for its children).
 pub struct ProcessBackend {
     control_dir: PathBuf,
+    groups: RefCell<std::collections::HashMap<String, Rc<RefCell<Vec<usize>>>>>,
     env: Vec<(String, String)>,
     herdr: RefCell<std::collections::HashMap<String, crate::windows_herdr::SharedChannel>>,
 }
@@ -36,11 +37,54 @@ pub(crate) const DROPPED: &[&str] = &["TMUX", "TMUX_PANE"];
 #[cfg(not(feature = "testing"))]
 pub(crate) const DROPPED: &[&str] = &[];
 
+// Long-lived control clients and transcript tails used to exhaust sshd's
+// per-connection session limit. Reserve slots at spawn, including in-flight
+// commands. Never replay an SSH command after an ambiguous I/O failure.
+const CHANNELS: usize = 7;
+struct Slot {
+    counts: Rc<RefCell<Vec<usize>>>,
+    group: usize,
+}
+impl Slot {
+    fn take(counts: Rc<RefCell<Vec<usize>>>, stream: bool) -> Self {
+        let group = {
+            let mut groups = counts.borrow_mut();
+            let mut i = usize::from(stream);
+            // Even groups for short commands, odd groups for persistent readers.
+            while groups.get(i).copied().unwrap_or(0) >= CHANNELS { i += 2; }
+            if i >= groups.len() { groups.resize(i+1, 0); }
+            groups[i] += 1;
+            i
+        };
+        Self { counts, group }
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) { self.counts.borrow_mut()[self.group] -= 1; }
+}
+
 impl ProcessBackend {
+    fn socket(&self, group: usize) -> String {
+        let name = if group == 0 { "%C".to_owned() } else { format!("%C-{group}") };
+        format!("ControlPath={}",self.control_dir.join(name).display())
+    }
+
+    fn connection(&self, config: &HostConfig, cmd: &str, stream: bool, tty: bool) -> (Vec<String>, Option<Slot>) {
+        let mut args = self.argv(config,cmd,tty);
+        if config.kind != HostKind::Ssh { return (args,None); }
+        let key = format!("{:?}:{:?}",config.target,config.port);
+        let counts = self.groups.borrow_mut().entry(key).or_default().clone();
+        let slot = Slot::take(counts,stream);
+        if let Some(opt) = args.iter_mut().find(|arg| arg.starts_with("ControlPath=")) {
+            *opt = self.socket(slot.group);
+        }
+        (args,Some(slot))
+    }
+
     pub fn new(control_dir: impl Into<PathBuf>, env: Vec<(String, String)>) -> Rc<ProcessBackend> {
         #[cfg(feature = "testing")]
         let env = test_env(env);
-        Rc::new(ProcessBackend { control_dir: control_dir.into(), env, herdr: RefCell::new(std::collections::HashMap::new()) })
+        Rc::new(ProcessBackend { control_dir: control_dir.into(), env, groups: RefCell::new(Default::default()), herdr: RefCell::new(std::collections::HashMap::new()) })
     }
 
     fn ssh_args(&self, c: &HostConfig, tty: bool) -> Vec<String> {
@@ -187,11 +231,13 @@ impl HostBackend for ProcessBackend {
             }
             opts.input = Some(crate::windows_herdr::input(cmd, opts.input.take()));
         }
-        let mut c = self.command(&self.argv(config, cmd, false));
+        let (args, slot) = self.connection(config, cmd, false, false);
+        let mut c = self.command(&args);
         c.stdin(if opts.input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         let spawned = c.spawn();
         let timeout = opts.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         Box::pin(async move {
+            let _slot = slot;
             let mut child = spawned.map_err(|e| HubError::plain(e.to_string()))?;
             // the group's id, kept: once the process has been waited for, `child.id()` is gone
             let group = child.id();
@@ -234,7 +280,8 @@ impl HostBackend for ProcessBackend {
         let exited = Deferred::new();
         let bootstrap = crate::windows_herdr::enabled(config).then(|| crate::windows_herdr::input(cmd, None));
         // control-mode tmux exits when stdin closes, so it gets a pipe we never write to
-        let mut c = self.command(&self.argv(config, cmd, false));
+        let (args, slot) = self.connection(config, cmd, true, false);
+        let mut c = self.command(&args);
         c.stdin(if keep_stdin || bootstrap.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = match c.spawn() {
             Ok(ch) => ch,
@@ -250,6 +297,7 @@ impl HostBackend for ProcessBackend {
         let done = exited.clone();
         // `exited` is the process's own end, whether or not something it started still holds the output
         tokio::task::spawn_local(async move {
+            let _slot = slot;
             let mut stdin = stdin;
             if let (Some(data), Some(pipe)) = (bootstrap, stdin.as_mut()) {
                 let _ = pipe.write_all(&data).await;
@@ -309,7 +357,13 @@ impl HostBackend for ProcessBackend {
         if crate::windows_herdr::enabled(config) {
             return Err(HubError::plain("Windows Herdr panes use the mirrored terminal view"));
         }
-        crate::pty::open(&self.argv(config, cmd, true), &self.env, cols, rows, on_data)
+        let (args, slot) = self.connection(config, cmd, true, true);
+        let pty = crate::pty::open(&args, &self.env, cols, rows, on_data)?;
+        if let Some(slot) = slot {
+            let exit = pty.exited.clone();
+            tokio::task::spawn_local(async move { exit.wait().await; drop(slot); });
+        }
+        Ok(pty)
     }
 
     // the master would otherwise stay up for ControlPersist's ten minutes after the machine is gone
@@ -317,20 +371,40 @@ impl HostBackend for ProcessBackend {
         if config.kind != HostKind::Ssh {
             return Box::pin(async {});
         }
-        let mut args = self.ssh_args(config, false);
-        args.truncate(args.len() - 2);
-        args.extend(["-O".into(), "exit".into(), config.target.clone().unwrap_or_else(|| "undefined".into())]);
-        let mut c = Command::new("ssh");
-        for k in DROPPED {
-            c.env_remove(k);
-        }
-        c.args(&args).envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str()))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        hide_window(&mut c);
-        let spawned = c.spawn();
-        Box::pin(async move {
-            if let Ok(mut child) = spawned {
-                let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        let key = format!("{:?}:{:?}",config.target,config.port);
+        let n = self.groups.borrow_mut().remove(&key).map_or(1, |g| g.borrow().len());
+        let mut children = Vec::new();
+        for group in 0..n {
+            let mut args = self.ssh_args(config, false);
+            if let Some(opt) = args.iter_mut().find(|arg| arg.starts_with("ControlPath=")) {
+                *opt = self.socket(group);
             }
+            args.truncate(args.len() - 2);
+            args.extend(["-O".into(), "exit".into(), config.target.clone().unwrap_or_else(|| "undefined".into())]);
+            let mut c = Command::new("ssh");
+            for k in DROPPED { c.env_remove(k); }
+            c.args(&args).envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str()))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            hide_window(&mut c);
+            if let Ok(child) = c.spawn() { children.push(child); }
+        }
+        Box::pin(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(5),
+                futures_util::future::join_all(children.iter_mut().map(|child| child.wait()))).await;
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn streams_cannot_starve_short_commands_and_released_slots_are_reused() {
+    let counts = Rc::new(RefCell::new(Vec::new()));
+    let slots: Vec<_> = (0..50).map(|_| Slot::take(counts.clone(),true)).collect();
+    let calls: Vec<_> = (0..50).map(|_| Slot::take(counts.clone(),false)).collect();
+    assert!(slots.iter().all(|s| s.group % 2 == 1));
+    assert!(calls.iter().all(|s| s.group % 2 == 0));
+    assert!(counts.borrow().iter().all(|n| *n <= CHANNELS));
+    drop((slots,calls));
+    assert!(counts.borrow().iter().all(|n| *n == 0));
+    assert_eq!(Slot::take(counts.clone(),false).group,0);
+    assert_eq!(Slot::take(counts,true).group,1);
 }

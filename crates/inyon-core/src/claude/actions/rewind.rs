@@ -19,7 +19,7 @@ fn picked(kind: AgentKind, lines: &[String]) -> Option<String> {
     };
     let start = text.iter().rposition(|l| l.trim() == title)?;
     let menu = &text[start + 1..];
-    let end = menu.iter().rposition(|l| l.contains(footer))?;
+    let end = menu.iter().rposition(|l| l.to_ascii_lowercase().contains(&footer.to_ascii_lowercase()))?;
     if !squash(&menu[..end].join("")).contains(&squash(detail)) { return None; }
     let mut choices = menu[..end].iter().filter_map(|l| l.trim().strip_prefix(marker));
     let label = choices.next()?;
@@ -29,7 +29,8 @@ fn picked(kind: AgentKind, lines: &[String]) -> Option<String> {
 // A file restore can precede "Restore conversation". Do not assume option 1.
 fn claude_choice(lines: &[String], prompt: &str) -> Option<i32> {
     let text: Vec<_> = lines.iter().map(|l| unstyle(l).text).collect();
-    let start = text.iter().rposition(|l| l.contains("Confirm you want to restore"))?;
+    let start = text.iter().rposition(|l| l.contains("Confirm you want to restore")
+        || l.trim() == "Restore to the point before you sent this message:")?;
     let menu = &text[start..];
     let quote = menu.iter().find_map(|l| l.trim().strip_prefix('│').map(str::trim).filter(|s| !s.is_empty()))?;
     if !label_matches(quote, prompt) { return None; }
@@ -81,7 +82,8 @@ impl Picker<'_> {
     // round trip. Validate every highlight on the Hub before the next key.
     async fn move_and_capture(&self, key: &str) -> HubResult<Vec<String>> {
         self.verify()?;
-        if self.host.config().kind != inyon_protocol::HostKind::Ssh || on_psmux(self.id) {
+        if crate::tmux::herdr::enabled(&self.host) || (on_psmux(self.id) && key == "Enter")
+            || (self.host.config().kind != inyon_protocol::HostKind::Ssh && !on_psmux(self.id)) {
             self.keys(&[key]).await?;
             return Ok(Vec::new());
         }
@@ -91,7 +93,11 @@ impl Picker<'_> {
         } else {
             format!("tmux send-keys -t {p} {}", shq(key))
         };
-        let cmd = format!("{command} && sleep 0.09 && tmux display-message -p -t {p} '@@CAP #{{pane_id}} cursor=#{{cursor_x}}' \\; capture-pane -p -e -t {p}");
+        let cmd = if on_psmux(self.id) {
+            format!("{command} && sleep 0.12 && echo {} && tmux capture-pane -p -e -t {p}", shq(&format!("@@CAP {}",self.pane)))
+        } else {
+            format!("{command} && sleep 0.09 && tmux display-message -p -t {p} '@@CAP #{{pane_id}} cursor=#{{cursor_x}}' \\; capture-pane -p -e -t {p}")
+        };
         let r = self.host.run(&cmd).await?;
         if r.code != 0 { return Err(http(409, "The terminal did not confirm the rewind selection.")); }
         Ok(crate::tmux::tmux::parse_captures(&r.stdout).shift_remove(self.pane).unwrap_or_default())
@@ -132,7 +138,8 @@ impl Picker<'_> {
     async fn navigate(&self, steps: &[String]) -> HubResult<()> {
         let codex = self.point.agent == AgentKind::Codex;
         self.verify()?;
-        let mut first = if self.host.config().kind == inyon_protocol::HostKind::Ssh && !on_psmux(self.id) {
+        let mut first = if !crate::tmux::herdr::enabled(&self.host)
+            && (self.host.config().kind == inyon_protocol::HostKind::Ssh || on_psmux(self.id)) {
             self.move_and_capture("open").await?
         } else {
             self.keys(&["Escape"]).await?;
@@ -239,6 +246,9 @@ pub async fn rewind_message(host_id: &str, pane_id: &str, point: ForkPoint) -> H
     stop();
     nudge(host_id, pane_id);
     result?;
+    if point.agent == AgentKind::Codex {
+        registry().refresh_codex_rollout(host_id, pane_id, &point.session_id, pid).await?;
+    }
     let refreshed = super::super::transition::refresh(host_id, pane_id, super::super::transition::RefreshOptions {
         agent: Some(point.agent), session: Some(point.session_id.clone()), rewound: true, ..Default::default()
     }).await?;
@@ -276,6 +286,17 @@ mod tests {
         assert_eq!(claude_choice(&lines, "San Diego?"), None);
         lines[2] = "  ❯ 1. Restore conversation".into();
         assert_eq!(claude_choice(&lines, "San Diego?"), Some(0));
+    }
+
+    #[test]
+    fn claude_new_picker_checks_both_the_label_and_the_restore_mode() {
+        let lines = ["Rewind", "Restore the code and/or conversation to the point before…",
+            "  ❯ San Diego?", "↑/↓ to navigate · enter to continue · esc to cancel"].map(str::to_owned);
+        assert_eq!(picked(AgentKind::Claude, &lines).as_deref(), Some("San Diego?"));
+        let dialog = ["Rewind", "Restore to the point before you sent this message:",
+            " │ San Diego?", "❯ 1. Restore conversation", "  2. Never mind"].map(str::to_owned);
+        assert_eq!(claude_choice(&dialog, "San Diego?"), Some(0));
+        assert_eq!(claude_choice(&dialog, "Which park?"), None);
     }
 
     #[test]

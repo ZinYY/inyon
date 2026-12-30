@@ -2855,10 +2855,11 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
         }
     }
     let line = fork_launch_line(&cmd, &bin, &proxy);
-    let target = if posix {
+    let psmux = on_psmux(host_id) && !crate::tmux::herdr::enabled(&host);
+    let target = if posix || psmux {
         // No remote installation. Keep launch text on stdin and perform the
         // prompt check and paste on the machine that owns the new tmux pane.
-        let payload = json!({"name":name, "cwd":tmux_literal(&cwd, false), "line":line, "source":pane_id});
+        let payload = json!({"name":name, "psmux":psmux, "cwd":tmux_literal(&cwd, psmux), "line":line, "source":pane_id});
         let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" -c {}; fi; done; exit 1"#, shq(include_str!("fork_launch.py")));
         let r = host.exec(&command, ExecOptions::input(payload.to_string().into_bytes()).with_timeout(16000)).await?;
         if r.code != 0 { return Err(http(409, r.stderr.jtrim())); }
@@ -2869,7 +2870,7 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     if target == pane_id || !re!(r"^%[0-9]+(\.[0-9]+)?$").is_match(&target) {
         return Err(http(409, "Could not verify the new terminal"));
     }
-    if !posix {
+    if !posix && !psmux {
         shell_ready(&host, &target, 8000).await?;
         type_into(&host, &target, &line, true).await?;
     }
