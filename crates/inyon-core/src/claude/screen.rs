@@ -1031,7 +1031,12 @@ fn parse_antigravity(raw: &[String], pane_width: Option<u32>) -> ScreenState {
     for k in (0..rules.len().saturating_sub(1)).rev() {
         let top = rules[k];
         let bottom = rules[k + 1];
-        if !re!(r"^\s*>(\s|$)").is_match(lines.get(top + 1).map(String::as_str).unwrap_or("")) || bottom - top > 15 {
+        // AGY expands a long restored draft, hiding the beginning behind
+        // a scroll marker and sometimes hiding the model footer as well.
+        let first = lines[top + 1].as_str();
+        let clipped = re!(r"^\s*>\s+↑ [1-9]\d* more lines?$").is_match(first)
+            && bottom > top + 2 && lines[top + 2..bottom].iter().all(|l| l.is_empty() || l.starts_with("  "));
+        if !re!(r"^\s*>(\s|$)").is_match(first) || (!clipped && bottom - top > 15) {
             continue;
         }
         // only footer and picker lines may follow the box; a menu below means it's a past message, framed
@@ -1046,7 +1051,10 @@ fn parse_antigravity(raw: &[String], pane_width: Option<u32>) -> ScreenState {
             state.background = Some(None);
         }
         let rows = &lines[top + 1..bottom];
-        let draft = join_box(rows, width, re!(r"^\s*>\s?"));
+        let draft = if clipped {
+            state.draft_clipped = Some("start".into());
+            join_box(&rows[1..], width, re!(r"^  "))
+        } else { join_box(rows, width, re!(r"^\s*>\s?")) };
         // an empty box in plan or accept-edits mode shows a grey hint, not something you typed
         let d = draft.jtrim();
         if !d.is_empty() && !re!(r"^[\w-]+ mode: .*\(shift\+tab to cycle\)$").is_match(d) {
@@ -1427,7 +1435,7 @@ fn codex_scrolled_composer(lines: &[String], captured: &[String], width: u32) ->
     if unicode_width::UnicodeWidthStr::width(first.as_str()) != width as usize
         || !re!(r" {2,}[↑↕]$").is_match(first)
         || !re!(r"^\x1b\[(?:0;)?1m[›»!]\x1b\[(?:0|22)m").is_match(styled)
-        || !re!(r"\x1b\[(?:0;)?2m[↑↕]\x1b\[(?:0|22)m\s*$").is_match(styled)
+        || !re!(r"\x1b\[(?:0;)?2m[↑↕](?:\x1b\[(?:0|22)m)?\s*$").is_match(styled)
         || lines[bx + 1..].iter().any(|l| (!l.is_empty() && !l.starts_with("  ")) || CX_NAV!().is_match(l))
     { return None; }
     Some((bx, lines.len()))
@@ -1668,7 +1676,7 @@ pub struct CodexBrowsing {
 /// PSmux combines reverse video and background colour in one SGR (0;7;100m).
 /// Read the style of the prompt text, including resets and extended colour values,
 /// rather than depending on tmux's particular arrangement of escape sequences.
-fn inverse_prompt_text(line: &str) -> bool {
+pub(crate) fn inverse_prompt_text(line: &str) -> bool {
     let mut inverse = false;
     let mut rest = line;
     while let Some(ch) = rest.chars().next() {

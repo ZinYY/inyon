@@ -673,7 +673,10 @@ impl Typing<'_> {
         // known to be this message rather than a shorter draft the mirror put there earlier
         let mut typed = super::drafts::get_draft(&inyon_protocol::chat_key(host_id, pane_id))
             .is_some_and(|d| d.mirrored.as_deref() == Some(text));
-        // the draft may already be in the box (mirrored from the app); otherwise replace whatever is there
+        // The frame that confirms our own paste can also guard the first
+        // Enter. No keys or awaits may intervene. A pre-existing mirrored
+        // draft still needs an independent live check before submission.
+        let mut paste_frame = None;
         if !input_shown(screen, text, typed) {
             // a second go when the first doesn't show up: a mirrored draft still being typed can leave
             // the box with something else in it, which is cleared first. Only then: an empty box or
@@ -710,9 +713,14 @@ impl Typing<'_> {
                 // Do not clear/retype an unconfirmed Windows paste: input may still be queued.
                 if on_psmux(host_id) { break; }
             }
+            if round > 0 && self.checked_input && self.arrived(&observed, typed) {
+                paste_frame = Some(observed);
+            }
         }
         let name = name_of(self.kind);
-        let mut verified = if self.checked_input { Some(current_screen(host_id, pane_id).await?) } else { None };
+        let mut verified = if self.checked_input {
+            match paste_frame { Some(frame) => Some(frame), None => Some(current_screen(host_id, pane_id).await?) }
+        } else { None };
         if verified.as_ref().is_some_and(|s| !self.arrived(s, typed)) {
             return Err(http(409, format!("Could not confirm the message reached {name}. Your message is available to copy or retry.")));
         }

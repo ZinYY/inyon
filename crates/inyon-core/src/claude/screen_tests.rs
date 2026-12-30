@@ -599,6 +599,17 @@ mod antigravity_cli {
     use super::*;
 
     #[test]
+    fn agy_long_rewind_hides_the_beginning_of_the_composer() {
+        let tail = (156..=180).map(|i| format!("  Day {i}: Balboa Park, San Diego")).collect::<Vec<_>>().join("\n");
+        let rows = screen(&format!("────────────────────\n> ↑ 156 more lines\n{tail}\n────────────────────\n"));
+        let state = agy(&rows);
+        assert_eq!(state.input_visible, Some(true));
+        assert_eq!(state.draft_clipped.as_deref(), Some("start"));
+        assert!(state.draft.as_deref().unwrap().starts_with("Day 156:"));
+        assert!(state.draft.unwrap().ends_with("Day 180: Balboa Park, San Diego"));
+    }
+
+    #[test]
     fn auto_footer_identifies_model_before_the_first_message() {
         for effort in ["low", "high", "xhigh", "max", "ultra"] {
             for hint in ["? for shortcuts", "esc to cancel"] {
@@ -1162,6 +1173,9 @@ fn codex_scrolled_input_still_works_when_windows_hides_the_entire_footer() {
     }
     // History, a literal arrow, wrong-width output and picker hints remain unknown.
     let native = lines[2].clone();
+    // tmux may leave the dim style active across a newline.
+    lines[2] = native.trim_end_matches("\x1b[0m").to_owned();
+    assert_eq!(parse_screen(&lines, Some(120), AgentKind::Codex).draft_clipped.as_deref(), Some("start"));
     lines[2] = unstyle(&native).text;
     assert_ne!(parse_screen(&lines, Some(120), AgentKind::Codex).input_visible, Some(true));
     lines[2] = native.replace("\x1b[0;2m↑", "↑");

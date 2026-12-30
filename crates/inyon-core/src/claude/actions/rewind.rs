@@ -12,6 +12,22 @@ fn label_matches(label: &str, prompt: &str) -> bool {
     !label.is_empty() && !prompt.is_empty() && (prompt.starts_with(&label) || label.starts_with(&prompt))
 }
 
+// Codex may scroll the entire prompt header off screen. Only accept
+// the continuous inverse-video tail at the top of its transcript picker,
+// never similarly worded plain output or a different visible selection.
+fn selected_prompt(kind: AgentKind, lines: &[String], expected: &str) -> bool {
+    if let Some(label) = picked(kind, lines) { return label_matches(&label, expected); }
+    if kind != AgentKind::Codex || codex_browsing(lines).is_none() { return false; }
+    let suffix: Vec<_> = lines.iter()
+        .take_while(|l| super::super::screen::inverse_prompt_text(l))
+        .map(|l| unstyle(l).text)
+        .take_while(|l| l.starts_with("  "))
+        .collect();
+    if suffix.len() < 2 { return false; }
+    let shown = squash(&suffix.concat());
+    shown.chars().count() >= 64 && squash(expected).ends_with(&shown)
+}
+
 fn picked(kind: AgentKind, lines: &[String]) -> Option<String> {
     if kind == AgentKind::Codex { return codex_browsing(lines)?.selected; }
     let text: Vec<_> = lines.iter().map(|l| unstyle(l).text).collect();
@@ -33,7 +49,8 @@ fn picked(kind: AgentKind, lines: &[String]) -> Option<String> {
 fn claude_choice(lines: &[String], prompt: &str) -> Option<i32> {
     let text: Vec<_> = lines.iter().map(|l| unstyle(l).text).collect();
     let start = text.iter().rposition(|l| l.contains("Confirm you want to restore")
-        || l.trim() == "Restore to the point before you sent this message:")?;
+        || matches!(l.trim(), "Restore to the point before you sent this message:"
+            | "Restore the conversation to the point before you sent this message:"))?;
     let menu = &text[start..];
     let quote = menu.iter().find_map(|l| l.trim().strip_prefix('│').map(str::trim).filter(|s| !s.is_empty()))?;
     if !label_matches(quote, prompt) { return None; }
@@ -124,13 +141,13 @@ impl Picker<'_> {
     }
 
     async fn selection(&self, previous: &[String], expected: &str, first: Vec<String>) -> HubResult<Vec<String>> {
-        if first != previous && picked(self.point.agent, &first).is_some_and(|s| label_matches(&s,expected)) {
+        if first != previous && selected_prompt(self.point.agent, &first, expected) {
             return Ok(first);
         }
         for poll in 0..18 {
             if poll > 0 || !first.is_empty() { sleep(if poll < 4 { 55 } else { 90 }).await; }
             let lines = self.capture().await?;
-            if lines != previous && picked(self.point.agent, &lines).is_some_and(|label| label_matches(&label, expected)) {
+            if lines != previous && selected_prompt(self.point.agent, &lines, expected) {
                 return Ok(lines);
             }
         }
@@ -184,7 +201,7 @@ impl Picker<'_> {
         let verified = if self.point.agent == AgentKind::Claude {
             claude_choice(&lines, target) == Some(0)
         } else {
-            lines == frame && picked(self.point.agent, &lines).is_some_and(|label| label_matches(&label, target))
+            lines == frame && selected_prompt(self.point.agent, &lines, target)
         };
         if !verified || self.steps()?.as_slice() != steps {
             return Err(http(409, "The rewind selection changed. Please try again."));
@@ -227,7 +244,8 @@ impl Picker<'_> {
         }
         if let Err(error) = self.navigate(&steps).await {
             if let Ok(lines) = self.capture().await {
-                if picked(p.agent, &lines).is_some() || (p.agent == AgentKind::Claude && claude_choice(&lines, target).is_some()) {
+                if picked(p.agent, &lines).is_some() || (p.agent == AgentKind::Codex && codex_browsing(&lines).is_some())
+                    || (p.agent == AgentKind::Claude && claude_choice(&lines, target).is_some()) {
                     let _ = self.keys(&["Escape"]).await;
                 }
             }
@@ -330,6 +348,27 @@ mod tests {
             " │ San Diego?", "❯ 1. Restore conversation", "  2. Never mind"].map(str::to_owned);
         assert_eq!(claude_choice(&dialog, "San Diego?"), Some(0));
         assert_eq!(claude_choice(&dialog, "Which park?"), None);
+    }
+
+    #[test]
+    fn claude_long_prompt_restore_is_conversation_only() {
+        let dialog = ["Rewind", "Restore the conversation to the point before you sent this message:",
+            " │ San Diego?", " │ Day 1: Balboa Park…", "The code will be unchanged.",
+            "❯ 1. Restore conversation", "  2. Never mind"].map(str::to_owned);
+        assert_eq!(claude_choice(&dialog, "San Diego?\nDay 1: Balboa Park"), Some(0));
+        assert_eq!(claude_choice(&dialog, "Which museum?"), None);
+    }
+
+    #[test]
+    fn codex_requires_the_highlighted_suffix_of_a_clipped_selection() {
+        let tail = "Day 179: Balboa Park and the San Diego waterfront.\nDay 180: La Jolla Cove and Mission Beach.";
+        let mut lines: Vec<_> = tail.lines().map(|l| format!("  \x1b[7m{l}\x1b[0m")).collect();
+        lines.extend(["• Balboa Park", "  Browsing transcript · ↑↓/jk scroll · ↵ rewind"].map(str::to_owned));
+        let expected = format!("San Diego\n{tail}");
+        assert!(selected_prompt(AgentKind::Codex, &lines, &expected));
+        assert!(!selected_prompt(AgentKind::Codex, &lines, &format!("{expected} next")));
+        lines[0] = lines[0].replace("\x1b[7m", "");
+        assert!(!selected_prompt(AgentKind::Codex, &lines, &expected));
     }
 
     #[test]
