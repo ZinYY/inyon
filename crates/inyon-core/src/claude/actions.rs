@@ -2757,7 +2757,7 @@ pub async fn fork_before(host_id: &str, pane_id: &str, mut point: ForkPoint) -> 
                 prev.pid == a.pid && a.kind == kind && prev.session_id == a.session_id)) {
                 return Err(http(409, "The new conversation changed before sending."));
             }
-            // Hand off to the same per-pane lane as a normal send. For agy
+            // Hand off to the same per-pane lane as a normal send. For every CLI
             // wait for actual submission so a swallowed startup paste restores
             // the edited draft and error instead of reporting an empty fork.
             let id = crate::ids::random_uuid();
@@ -2766,7 +2766,7 @@ pub async fn fork_before(host_id: &str, pane_id: &str, mut point: ForkPoint) -> 
             loop {
                 if let Some(outcome) = task.value() { return outcome; }
                 if watchers().get(host_id, &target).delivery(&id).is_some_and(|d|
-                    kind != AgentKind::Antigravity || matches!(d.state, SendStatus::Sent | SendStatus::Queued | SendStatus::Delivered)) {
+                    matches!(d.state, SendStatus::Sent | SendStatus::Queued | SendStatus::Delivered)) {
                     return Ok(());
                 }
                 sleep(20).await;
@@ -2823,8 +2823,10 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     let posix = matches!(host.config().kind, inyon_protocol::HostKind::Ssh | inyon_protocol::HostKind::Local)
         && registry().get(host_id).is_some_and(|r| matches!(r.borrow().state.os.as_deref(), Some("Linux" | "Darwin")));
     // Independent reads used only to launch the child. Overlap the SSH round trips.
-    let (bin, tokens, proxy) = if check_only {
-        (String::new(), None, String::new())
+    let psmux = on_psmux(host_id) && !crate::tmux::herdr::enabled(&host);
+    let mac = registry().get(host_id).is_some_and(|r| r.borrow().state.os.as_deref() == Some("Darwin"));
+    let (bin, tokens) = if check_only {
+        (String::new(), None)
     } else if let Some(pid) = pid {
         let resolve = async {
             if posix {
@@ -2839,11 +2841,10 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
             }
             active_bin(&host, kind, Some(pid)).await
         };
-        let mac = registry().get(host_id).is_some_and(|r| r.borrow().state.os.as_deref() == Some("Darwin"));
-        let args = async { if mac { None } else { argv(&host, pid).await } };
-        let (bin, tokens, proxy) = futures_util::future::join3(resolve, args, fork_proxy_environment(&host, pid)).await;
-        (bin?, tokens, proxy)
-    } else { (active_bin(&host, kind, None).await?, None, String::new()) };
+        let args = async { if mac || psmux { None } else { argv(&host, pid).await } };
+        let (bin, tokens) = futures_util::future::join(resolve, args).await;
+        (bin?, tokens)
+    } else { (active_bin(&host, kind, None).await?, None) };
     let binary = if let Some(exe) = bin.strip_prefix("& '").and_then(|s| s.strip_suffix('\'')) {
         exe.replace("''", "'")
     } else {
@@ -2852,7 +2853,10 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     let input = json!({"kind":kind, "sessionId":session, "message":point.message, "ts":point.ts,
                        "afterReply":point.after_reply, "inputIndices":point.input_indices, "transcript":path, "dir":cwd, "title":name,
                        "windows":on_psmux(host_id), "binary":binary, "checkOnly":check_only});
-    let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" - {}; fi; done; echo 'Python 3 is required for message forks' >&2; exit 1"#, shq(&input.to_string()));
+    let runner = if mac && posix && kind == AgentKind::Antigravity && !check_only {
+        format!("-c {} {}", shq(include_str!("mac_acp.py")), shq(pane_id))
+    } else { "-".to_owned() };
+    let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" {runner} {}; fi; done; echo 'Python 3 is required for message forks' >&2; exit 1"#, shq(&input.to_string()));
     let timeout = if check_only { 10_000 } else { 85_000 };
     // Keep batches off the shell command line (particularly on Windows).
     let script = if point.also.is_empty() {
@@ -2862,6 +2866,12 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
         format!("import json, sys\nsys.argv[1] = json.dumps(dict(json.loads(sys.argv[1]), also=json.loads({})))\n{}",
             json!(batch), fork_script(kind))
     };
+    // Use the source CLI's network route for the native helper as well.
+    // Resolve locally: proxy URLs must not travel via the Hub or shell history.
+    let script = if !check_only && (posix || psmux) {
+        let env = include_str!("process_environment.py").split("if __name__").next().unwrap();
+        format!("{env}\nos.environ.update(process_proxies({}))\n{script}", a.pid)
+    } else { script };
     let r = host.exec(&command, ExecOptions::input(script.into_bytes()).with_timeout(timeout)).await?;
     if r.code != 0 {
         let reason = r.stderr.jtrim();
@@ -2903,14 +2913,16 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     if kind == AgentKind::Codex && !cmd.contains("check_for_update_on_startup") {
         cmd.push_str(" -c check_for_update_on_startup=false");
     }
-    let line = fork_launch_line(&cmd, &bin, &proxy);
-    let psmux = on_psmux(host_id) && !crate::tmux::herdr::enabled(&host);
+    let line = with_bin(&cmd, &bin);
     let target = if posix || psmux {
-        // No remote installation. Keep launch text on stdin and perform the
-        // prompt check and paste on the machine that owns the new tmux pane.
-        let payload = json!({"name":name, "psmux":psmux, "cwd":tmux_literal(&cwd, psmux), "line":line, "source":pane_id, "kind":kind, "child":child});
-        let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" -c {}; fi; done; exit 1"#, shq(include_str!("fork_launch.py")));
-        let r = host.exec(&command, ExecOptions::input(payload.to_string().into_bytes()).with_timeout(16000)).await?;
+        // Keep the launch request on stdin and resolve the environment
+        // on the computer that owns the source process.
+        let payload = json!({"name":name, "psmux":psmux, "cwd":tmux_literal(&cwd, psmux), "line":line, "source":pane_id, "kind":kind, "child":child, "pid":a.pid});
+        let env = include_str!("process_environment.py").split("if __name__").next().unwrap();
+        let script = format!("import json\nREQUEST=json.loads({})\nENV_HELPER={}\nexec(ENV_HELPER)\n{}",
+            json!(payload.to_string()), json!(env), include_str!("fork_launch.py"));
+        let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" -; fi; done; exit 1"#);
+        let r = host.exec(&command, ExecOptions::input(script.into_bytes()).with_timeout(16000)).await?;
         if r.code != 0 { return Err(http(409, r.stderr.jtrim())); }
         r.stdout.jtrim().to_owned()
     } else {

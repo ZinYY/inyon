@@ -71,6 +71,23 @@ impl Picker<'_> {
         Ok(())
     }
 
+    // During Codex rollback the status line can disappear for a frame.
+    // Once Enter has been sent, only observe. Never replay the picker or
+    // trust the restored text alone, even if two prompts are identical.
+    async fn verify_restored(&self) -> HubResult<()> {
+        if self.point.agent != AgentKind::Codex { return self.verify(); }
+        for delay in [80, 160, 300, 500, 800, 1000] {
+            let a = registry().pane_agent(self.id, self.pane);
+            if !a.is_some_and(|a| a.pid == self.pid && a.kind == AgentKind::Codex
+                && a.codex_side != Some(true) && a.session_id.is_none()) {
+                break;
+            }
+            registry().refresh(self.id, 0);
+            sleep(delay).await;
+        }
+        self.verify()
+    }
+
     async fn keys(&self, keys: &[&str]) -> HubResult<()> {
         self.verify()?;
         send_keys(&self.host, self.pane, keys).await
@@ -228,7 +245,7 @@ impl Picker<'_> {
                 current_screen(self.id, self.pane).await?
             };
             if ready(&screen) && input_shown(&screen, target, true) {
-                self.verify()?;
+                self.verify_restored().await?;
                 if p.agent == AgentKind::Antigravity && p.message == "s0" {
                     watcher.remember_empty_agy(self.pid, &p.session_id, &p.ts);
                 }

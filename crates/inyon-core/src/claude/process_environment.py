@@ -1,6 +1,6 @@
-"""Read only proxy settings from an agent process on Linux, macOS or Windows.
+"""Local fork environment and a proxy-only probe on Linux, macOS and Windows.
 
-The full environment stays in this process; only the explicit allowlist is emitted.
+Only the proxy allowlist can be emitted by the standalone probe.
 """
 import ctypes
 import json
@@ -87,14 +87,55 @@ def windows_environment(pid):
         kernel.CloseHandle(handle)
 
 
-def process_proxies(pid):
+def process_entries(pid):
     if sys.platform == 'darwin':
         entries = darwin_environment(pid)
     elif os.name == 'nt':
         entries = windows_environment(pid)
     else:
         entries = Path(f'/proc/{pid}/environ').read_bytes().decode('utf-8', errors='replace').split('\0')
-    return selected(entries)
+    return entries
+
+
+def process_proxies(pid):
+    return selected(process_entries(pid))
+
+
+def fork_variables(entries):
+    """Local to this computer. Don't copy terminal identity or another agent's IPC."""
+    import re
+    skip = set("""HOME USERPROFILE PWD OLDPWD SHLVL SHELL TERM COLORTERM STY WINDOW
+        DISPLAY XAUTHORITY GPG_AGENT_INFO KRB5CCNAME SESSIONNAME LOGNAME USER USERNAME
+        TERM_PROGRAM TERM_PROGRAM_VERSION BASH_ENV ENV ZDOTDIR PROMPT_COMMAND
+        TMP TEMP TMPDIR _ SECURITYSESSIONID XPC_SERVICE_NAME XPC_FLAGS __CF_USER_TEXT_ENCODING
+        CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SHELL
+        CODEX_INTERNAL_ORIGINATOR_OVERRIDE AGY_SESSION_ID""".split())
+    out = {}
+    for entry in entries:
+        k, sep, v = entry.partition('=')
+        name = k.upper()
+        if not sep or not re.fullmatch('[A-Za-z_][A-Za-z_0-9]*', k) or name in skip:
+            continue
+        if name.startswith(('TMUX', 'PSMUX', 'INYON_', 'TETHER_', 'SSH_', 'BASH_FUNC_', 'DYLD_', 'LD_', 'VSCODE_', 'ITERM_', 'CLAUDE_CODE_SSE_', 'CODEX_APP_SERVER_')):
+            continue
+        if re.search('TOKEN|SECRET|CREDENTIAL|PASSWORD|PRIVATE_KEY|API_KEY|APIKEY|COOKIE|AUTH_|_SOCK|_SESSION_ID|_PID$', name):
+            continue
+        if '\ufffd' not in v and '\x00' not in v:
+            out[k] = v
+    return out
+
+
+def fork_environment(pid, pane, windows=False):
+    """The foreground CLI's exported values take precedence over the tmux session."""
+    out = {}
+    if pane:
+        args = ['psmux.exe' if windows else 'tmux', 'show-environment', '-t', pane]
+        session = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=4)
+        if session.returncode == 0:
+            out.update(fork_variables(session.stdout.decode('utf8', errors='replace').splitlines()))
+    if pid:
+        out.update(fork_variables(process_entries(int(pid))))
+    return out
 
 
 def process_start(pid):

@@ -1,6 +1,8 @@
 """One SSH call for tmux or PSmux creation, shell readiness and launch."""
-import json
 import re
+import os
+import shlex
+import tempfile
 import subprocess
 import sys
 import time
@@ -8,45 +10,60 @@ import uuid
 
 
 def launch_child(request):
-    def tmux(*args, payload=None):
-        return subprocess.run(['tmux', *args], input=payload, capture_output=True,
+    def tmux(*args):
+        return subprocess.run(['tmux', *args], stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=4, check=True).stdout.rstrip()
 
     name = re.sub('[.:#]', '-', request['name'])
     if any(ord(c) < 32 for c in request['line']):
         raise ValueError('Invalid launch command')
-    # One atomic creation per name. A collision never attaches to the existing pane.
-    for number in range(1, 1001):
-        candidate = name if number == 1 else name + '-' + str(number)
-        try:
-            pane = tmux('new-session', '-d', '-P', '-F', '#{pane_id}', '-c', request['cwd'], '-s', candidate)
-            break
-        except subprocess.CalledProcessError as error:
-            if 'duplicate session' not in error.stderr:
-                raise
-    else:
-        raise ValueError('No free fork name')
-    if not re.fullmatch('%[0-9]+', pane) or pane == request['source']:
-        raise ValueError('Could not verify the new pane')
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline:
-        time.sleep(.08)
-        screen = tmux('capture-pane', '-p', '-t', pane)
-        if re.search(r'(?:[$%#>❯➜»]|╰─)$', screen):
-            break
-    else:
-        raise ValueError('Check the shell prompt in ' + candidate)
-    # The command can include proxy settings. Pass it through a private
-    # short-lived tmux buffer, never as process arguments.
-    buffer = 'inyon-' + uuid.uuid4().hex
-    tmux('load-buffer', '-b', buffer, '-', payload=request['line'])
-    try:
-        tmux('paste-buffer', '-d', '-b', buffer, '-t', pane)
-    except Exception:
-        tmux('delete-buffer', '-b', buffer)
-        raise
-    time.sleep(.06)
-    tmux('send-keys', '-t', pane, 'Enter')
+    # Start the CLI directly, avoiding the shell startup and paste race.
+    # The private launcher holds code and argv, never environment values.
+    # tmux supplies a fresh tty and pane IDs. Leave a shell on CLI exit.
+    pid = request['pid']
+    stamp = process_start(pid)
+    if not pid or not stamp:
+        raise ValueError('The source process changed before launch.')
+    args = shlex.split(request['line'])
+    if not args or not (os.path.isabs(args[0]) or args[0] in ('codex', 'claude', 'agy')):
+        raise ValueError('Cannot determine the executable for this fork.')
+    with tempfile.TemporaryDirectory(prefix='inyon-launch-', dir='/tmp') as tmp:
+        script = os.path.join(tmp, 'launch.py')
+        with open(script, 'w', encoding='utf8') as out:
+            out.write(ENV_HELPER)
+            out.write('\nsource_pid, stamp, source_pane, args = ' +
+                      repr((pid, stamp, request['source'], args)) + '\n')
+            out.write("""
+try:
+    child_env = fork_environment(source_pid, source_pane)
+    if process_start(source_pid) != stamp:
+        raise ValueError('source changed')
+    os.environ.update(child_env)
+except Exception:
+    sys.exit('Source environment changed. Check the original terminal.')
+os.unlink(__file__)
+os.execv('/bin/sh', ['sh', '-c', '"$@"; exec "$SHELL" -l', 'inyon', *args])
+""")
+        launch = shlex.quote(sys.executable) + ' -I -S ' + shlex.quote(script)
+        launch = 'exec ' + launch
+        for number in range(1, 1001):
+            candidate = name if number == 1 else name + '-' + str(number)
+            try:
+                pane = tmux('new-session', '-d', '-P', '-F', '#{pane_id}', '-c', request['cwd'],
+                            '-s', candidate, '/bin/sh', '-c', launch)
+                break
+            except subprocess.CalledProcessError as error:
+                if 'duplicate session' not in error.stderr:
+                    raise
+        else:
+            raise ValueError('No free fork name')
+        if not re.fullmatch('%[0-9]+', pane) or pane == request['source']:
+            raise ValueError('Could not verify the new pane')
+        deadline = time.monotonic() + 4
+        while os.path.exists(script):
+            if time.monotonic() >= deadline:
+                raise ValueError('Check the source environment and the new terminal in ' + candidate)
+            time.sleep(.025)
     # This only times the first inventory. Never trust the screen as proof
     # of identity: the Hub still checks the native ID, PID and live reader.
     kind, child = request.get('kind'), request.get('child')
@@ -69,12 +86,9 @@ def launch_child(request):
 
 def launch_psmux(request):
     """PSmux uses one server per session. Always address both IDs."""
-    import os
-    import tempfile
-
-    def run(*args, check=True):
+    def run(*args, check=True, env=None):
         p = subprocess.run(['psmux.exe', *args], capture_output=True,
-                           encoding='utf-8', errors='replace', timeout=8)
+                           encoding='utf-8', errors='replace', timeout=8, env=env)
         if check and p.returncode:
             raise ValueError('PSmux command failed. Check the new session before retrying.')
         return p.stdout.strip()
@@ -88,7 +102,15 @@ def launch_psmux(request):
                       if (name if i==1 else f'{name}-{i}').casefold() not in taken), None)
     if not candidate:
         raise ValueError('No free PSmux session name')
-    raw = run('new-session','-d','-s',candidate,'-c',request['cwd'],'-P','-F','#{session_id}:#{pane_id}')
+    # Each PSmux session starts its own server. Pass the environment to
+    # that server only, never through PowerShell input or the Hub.
+    pid = request['pid']
+    stamp = process_start(pid)
+    env = os.environ.copy()
+    env.update(fork_environment(pid, '$' + request['source'][1:].split('.')[0], True))
+    if not pid or process_start(pid) != stamp:
+        raise ValueError('The source process changed before launch.')
+    raw = run('new-session','-d','-s',candidate,'-c',request['cwd'],'-P','-F','#{session_id}:#{pane_id}',env=env)
     ids = re.fullmatch(r'\$(\d+):%(\d+)',raw)
     if not ids:
         raise ValueError('Could not confirm the new PSmux pane. Check ' + candidate)
@@ -124,7 +146,7 @@ def launch_psmux(request):
 
 if __name__ == '__main__':
     try:
-        request = json.load(sys.stdin)
+        request = REQUEST
         print(launch_psmux(request) if request.get('psmux') else launch_child(request))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(str(error) if isinstance(error, ValueError) else 'Cannot launch the new terminal. Check tmux.', file=sys.stderr)

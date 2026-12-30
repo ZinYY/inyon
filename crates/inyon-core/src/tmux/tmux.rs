@@ -952,8 +952,16 @@ echo "@@AGY"
 agy_ids=""
 agy_pids=$(pgrep -x agy 2>/dev/null)
 if [ -d /proc/self/fd ]; then
+  # Scan all descriptors in one process. Keep numeric fd order even
+  # when descriptors disappear during the scan. BusyBox lacks -printf.
+  agy_find=
+  if [ -n "$agy_pids" ] && find /proc/self/fd -maxdepth 0 -printf '' >/dev/null 2>&1; then agy_find=1; fi
   for p in $agy_pids; do
-    l=$(for fd in /proc/$p/fd/*; do l=$(readlink "$fd" 2>/dev/null); case "$l" in (*/antigravity-cli/presence/*.lock) echo "${fd##*/} $p $l";; esac; done | sort -n | tail -n 1)
+    if [ -n "$agy_find" ]; then
+      l=$(find "/proc/$p/fd" -maxdepth 1 -type l -lname '*/antigravity-cli/presence/*.lock' -printf "%f $p %l\n" 2>/dev/null | sort -n | tail -n 1)
+    else
+      l=$(for fd in /proc/$p/fd/*; do l=$(readlink "$fd" 2>/dev/null); case "$l" in (*/antigravity-cli/presence/*.lock) echo "${fd##*/} $p $l";; esac; done | sort -n | tail -n 1)
+    fi
     [ -n "$l" ] && echo "$l" && agy_ids="$agy_ids $(basename "${l##* }" .lock)"
   done
 elif [ -n "$agy_pids" ]; then
