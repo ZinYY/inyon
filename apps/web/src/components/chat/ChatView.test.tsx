@@ -159,9 +159,12 @@ describe('ChatView', () => {
           expect(more.getAttribute('aria-label')).toBe('More reply actions')
           expect(more.nextElementSibling?.getAttribute('aria-label')).toBe('Copy')
           fireEvent.click(more)
+          await flush()
           expect(screen.getAllByRole('menuitem').map(el => el.textContent)).toEqual(['Copy', 'Fork'])
           fireEvent.click(screen.getByRole('menuitem', { name: 'Fork' }))
-          expect(checks).toHaveBeenCalledTimes(1)
+          expect(checks).toHaveBeenCalledTimes(2)
+          expect(checks).toHaveBeenLastCalledWith('box', '%1', { agent, sessionId: 'current', message: point.uuid, ts: point.ts,
+            afterReply: true, inputIndices: [], also: [] })
         }
         expect(screen.getByText(input ? 'Fork before this message?' : 'Fork after this reply?')).toBeTruthy()
         expect(fork).not.toHaveBeenCalled()
@@ -300,11 +303,58 @@ describe('ChatView', () => {
       load([item.user('San Diego?'), item.text('Balboa Park'), item.end()], chatInfo({ sessionId: 'current', agent: 'codex' }))
       expect(await screen.findByRole('button', { name: 'Fork before this message' }, { timeout: 2200 })).toBeTruthy()
       expect((screen.getByRole('button', { name: 'Cannot fork this reply' }) as HTMLButtonElement).disabled).toBe(true)
+      checks.mockResolvedValueOnce({ available: [false] })
       fireEvent.click(screen.getByRole('button', { name: 'More reply actions' }))
+      await flush()
       const denied = screen.getByRole('menuitem', { name: 'Cannot fork' })
       expect(denied.querySelector('.rotate-45')).toBeTruthy()
       fireEvent.click(denied)
-      expect(checks).toHaveBeenCalledTimes(2)
+      expect(checks).toHaveBeenCalledTimes(3)
+      expect(fork).not.toHaveBeenCalled()
+    } finally { globalThis.IntersectionObserver = observer; checks.mockRestore(); fork.mockRestore() }
+  })
+
+  test('each reply menu open checks again and ignores stale answers across rapid reopens', async () => {
+    const checks = spyOn(api, 'checkForks').mockResolvedValue({ available: [true, true] })
+    const fork = spyOn(api, 'forkBefore')
+    const observer = globalThis.IntersectionObserver
+    globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver
+    try {
+      useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'codex', { agent: { kind: 'codex', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
+      render(<ChatView host="box" pane="%1" agent="codex" onTerminal={() => {}} onFork={() => {}} />)
+      load([item.user('San Diego sunset?'), item.text('Sunset Cliffs'), item.end()], chatInfo({ sessionId: 'current', agent: 'codex' }))
+      const inline = await screen.findByRole('button', { name: 'Fork after this reply' }) as HTMLButtonElement
+      const more = screen.getByRole('button', { name: 'More reply actions' })
+      let resolve!: (result: { available: boolean[] }) => void
+      checks.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+        .mockResolvedValueOnce({ available: [false] })
+        .mockResolvedValueOnce({ available: [true] })
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce({ available: [true] })
+      const reopen = async () => {
+        fireEvent.click(more)
+        fireEvent.click(more)
+        await flush()
+      }
+      fireEvent.click(more)
+      expect(screen.getByRole('menuitem', { name: 'Copy' }).hasAttribute('disabled')).toBe(false)
+      expect(screen.getByRole('menuitem', { name: 'Checking fork…' }).hasAttribute('disabled')).toBe(true)
+      expect(inline.disabled).toBe(true)
+      await reopen()
+      expect(screen.getByRole('menuitem', { name: 'Cannot fork' })).toBeTruthy()
+      resolve({ available: [true] })
+      await flush()
+      expect(screen.getByRole('menuitem', { name: 'Cannot fork' })).toBeTruthy()
+      expect(inline.disabled).toBe(true)
+      await reopen()
+      expect(screen.getByRole('menuitem', { name: 'Fork' })).toBeTruthy()
+      expect(inline.disabled).toBe(false)
+      await reopen()
+      expect(screen.getByRole('menuitem', { name: 'Cannot fork' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Retry fork check' })).toBeTruthy()
+      await reopen()
+      expect(screen.getByRole('menuitem', { name: 'Fork' })).toBeTruthy()
+      expect(checks).toHaveBeenCalledTimes(6)
       expect(fork).not.toHaveBeenCalled()
     } finally { globalThis.IntersectionObserver = observer; checks.mockRestore(); fork.mockRestore() }
   })

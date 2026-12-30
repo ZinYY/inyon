@@ -33,13 +33,17 @@ export const ChatFork = createContext<{
   run: (item: UserItem) => void
 } | undefined>(undefined)
 
-function ReplyActions({ text, run, checking }: { text: string; run?: () => void; checking?: boolean }) {
+function ReplyActions({ text, run, checking, recheck }: { text: string; run?: () => void; checking?: boolean; recheck?: () => void }) {
   return (
     <>
       <Menu width={200} trigger={({ open, toggle, ref }) => (
         <button ref={ref} type="button" title="More reply actions" aria-label="More reply actions" aria-haspopup="menu"
           aria-expanded={open} className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-hover hover:text-fg"
-          onClick={event => { event.stopPropagation(); toggle() }}>
+          onClick={event => {
+            event.stopPropagation()
+            if (!open) recheck?.()
+            toggle()
+          }}>
           <Ellipsis className="size-4" />
         </button>
       )} items={[
@@ -468,7 +472,7 @@ export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, 
             {text && (showFork && row.reply
               ? <ForkButton key={JSON.stringify([row.reply.uuid, row.reply.ts, row.open])} point={row.reply}
                   actions={endsInText ? buttonActions : undefined}
-                  before={(run, checking) => <ReplyActions text={text} run={run} checking={checking} />} />
+                  before={(run, checking, recheck) => <ReplyActions text={text} run={run} checking={checking} recheck={recheck} />} />
               : <ReplyActions text={text} />)}
             <span>{messageTime(row.ts)}</span>
             {row.durationMs ? <span>· worked {duration(row.durationMs)}</span> : null}

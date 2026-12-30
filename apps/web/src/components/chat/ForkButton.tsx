@@ -26,6 +26,14 @@ export function forkChecks(host: string, pane: string, agent: AgentKind, session
     busy = true
     for (const entry of batch) pending.delete(entry)
     try {
+      await check(batch)
+    } finally {
+      busy = false
+      schedule()
+    }
+  }
+  async function check(batch: Entry[]) {
+    try {
       const [first, ...rest] = batch
       const { available, rewindable } = await api.checkForks(host, pane, {
         agent, sessionId, message: first.point.uuid, ts: first.point.ts,
@@ -36,13 +44,15 @@ export function forkChecks(host: string, pane: string, agent: AgentKind, session
       batch.forEach((entry, i) => entry.show(typeof available?.[i] === 'boolean' ? available[i] : null, rewindable?.[i]))
     } catch {
       for (const entry of batch) entry.show(null)
-    } finally {
-      busy = false
-      schedule()
     }
   }
-  return (element: Element, point: MessagePoint, show: Entry['show']) => {
+  return (element: Element, point: MessagePoint, show: Entry['show'], immediate = false) => {
     const entry = { point, show }
+    // Opening a menu must not wait for, or reuse, the viewport batch.
+    if (immediate) {
+      void check([entry])
+      return
+    }
     watching.set(element, entry)
     if (typeof IntersectionObserver === 'undefined') {
       pending.add(entry)
@@ -86,12 +96,13 @@ export function ActionIcon({ disabled, icon: Icon }: { disabled: boolean; icon: 
 }
 
 export function ForkButton({ point, actions, rewind, edit, before }: {
-  before?: (run: (() => void) | undefined, checking: boolean) => ReactNode
+  before?: (run: (() => void) | undefined, checking: boolean, recheck: () => void) => ReactNode
   point: MessagePoint; actions?: ForkButtonActions; rewind?: (item: UserItem) => void; edit?: () => void
 }) {
   const ref = useRef<HTMLButtonElement>(null)
-  const [check, setCheck] = useState<{ owner: ForkButtonActions; allowed: boolean | null; rewindable?: boolean }>()
-  const allowed = actions && check?.owner === actions ? check.allowed : undefined
+  const [revision, setRevision] = useState(0)
+  const [check, setCheck] = useState<{ owner: ForkButtonActions; revision: number; allowed: boolean | null; rewindable?: boolean }>()
+  const allowed = actions && check?.owner === actions && check.revision === revision ? check.allowed : undefined
   useEffect(() => {
     if (!actions) {
       setCheck(undefined)
@@ -102,7 +113,7 @@ export function ForkButton({ point, actions, rewind, edit, before }: {
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
     let stop: (() => void) | undefined
-    const delays = [600, 2000]
+    const delays = revision ? [] : [600, 2000]
     const watch = () => {
       stop = actions.observe(button, point, (value, rewindable) => {
         if (!active) return
@@ -110,12 +121,12 @@ export function ForkButton({ point, actions, rewind, edit, before }: {
         // A failed request is not a negative eligibility decision. Rejoin the
         // viewport batch for each retry; never retry the fork itself.
         if (value === null && delays.length) timer = setTimeout(watch, delays.shift())
-        else setCheck({ owner: actions, allowed: value, rewindable })
-      })
+        else setCheck({ owner: actions, revision, allowed: value, rewindable })
+      }, revision > 0)
     }
     watch()
     return () => { active = false; clearTimeout(timer); stop?.() }
-  }, [actions, point.uuid, point.ts, allowed])
+  }, [actions, point.uuid, point.ts, allowed, revision])
   const checking = !!actions && allowed === undefined
   const retry = allowed === null
   const label = retry ? 'Retry fork check' : checking ? 'Checking fork…' : 'kind' in point
@@ -125,10 +136,10 @@ export function ForkButton({ point, actions, rewind, edit, before }: {
   const rewindLabel = checking && rewind ? 'Checking rewind…' : canRewind ? 'Rewind to here' : 'Cannot rewind this message'
   const editLabel = checking ? 'Checking edit…' : allowed ? 'Edit message' : 'Cannot edit this message'
   const style = 'inline-flex items-center justify-center rounded-md px-1.5 py-1 text-fg-3 enabled:hover:bg-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-50'
-  // The menu shares the button's viewport check, including late denials.
+  // The menu and inline button always use the same latest check.
   const run = allowed && actions ? () => { void actions.run(point) } : undefined
   return (<>
-    {before?.(run, checking)}
+    {before?.(run, checking, () => setRevision(n => n + 1))}
     {edit && (
       <button type="button" title={editLabel} aria-label={editLabel} disabled={!allowed} className={style}
         onClick={(event) => { event.stopPropagation(); if (allowed) edit() }}>
