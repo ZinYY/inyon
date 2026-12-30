@@ -2648,6 +2648,9 @@ pub struct ForkPoint {
     // Additional (message id, timestamp) pairs for read-only viewport checks.
     #[serde(default)]
     also: Vec<(String, String)>,
+    // Zero-based positions in [message, ...also] that fork BEFORE a user input.
+    #[serde(default)]
+    input_indices: Vec<usize>,
 }
 
 fn fork_script(kind: AgentKind) -> String {
@@ -2678,7 +2681,9 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     if !matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity)
         || point.session_id.is_empty() || !is_session_id_str(Some(&point.session_id), Some(kind))
         || point.message.is_empty() || point.message.len() > 256 || point.ts.len() > 80
-        || (!point.also.is_empty() && !(check_only && point.after_reply))
+        || (!check_only && (!point.also.is_empty() || !point.input_indices.is_empty()))
+        || point.input_indices.len() > 32 || point.input_indices.iter().any(|i| *i > point.also.len())
+        || ((!point.also.is_empty() || !point.input_indices.is_empty()) && point.after_reply == point.input_indices.contains(&0))
         || point.also.len() > 31 || point.also.iter().any(|(id, ts)| id.is_empty() || id.len() > 256 || ts.len() > 80) {
         return Err(http(400, "Invalid conversation or fork point"));
     }
@@ -2700,7 +2705,7 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
         bin.trim_matches('\'').to_owned()
     };
     let input = json!({"kind":kind, "sessionId":session, "message":point.message, "ts":point.ts,
-                       "afterReply":point.after_reply, "transcript":path, "dir":cwd, "title":name,
+                       "afterReply":point.after_reply, "inputIndices":point.input_indices, "transcript":path, "dir":cwd, "title":name,
                        "windows":on_psmux(host_id), "binary":binary, "checkOnly":check_only});
     let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" - {}; fi; done; echo 'Python 3 is required for message forks' >&2; exit 1"#, shq(&input.to_string()));
     let timeout = if check_only { 10_000 } else { 85_000 };

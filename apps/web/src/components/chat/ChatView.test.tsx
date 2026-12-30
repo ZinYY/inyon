@@ -94,8 +94,10 @@ describe('ChatView', () => {
   const load = (items: ChatItem[], info = chatInfo({ sessionId: 'current' })) => act(() => emit({ t: 'chat.reset', key: 'box:%1', info, items, hasMore: true }))
 
   for (const agent of ['claude', 'codex', 'antigravity'] as const) {
-    for (const last of [false, true]) test(`fork a ${last ? 'final' : 'previous'} ${agent} reply with the correct unsent draft`, async () => {
-      const target = '%6' + ({ claude: '1', codex: '2', antigravity: '3' }[agent]) + Number(last)
+    for (const kind of ['previous reply', 'final reply', 'user input'] as const) test(`fork a ${agent} ${kind} with the correct unsent draft`, async () => {
+      const last = kind === 'final reply'
+      const input = kind === 'user input'
+      const target = '%6' + ({ claude: '1', codex: '2', antigravity: '3' }[agent]) + (input ? 2 : Number(last))
       const machine = (pane: string, sessionId: string) => agentPane(pane, agent, { agent: { kind: agent, pid: 1, state: 'idle', sessionId } })
       useStore.setState({ connected: true, hosts: [host('box', { panes: [machine('%1', 'current'), machine(target, 'child')] })] })
       const go = mock((_pane: string) => {})
@@ -111,7 +113,7 @@ describe('ChatView', () => {
         disconnect() {}
         unobserve() {}
       } as unknown as typeof IntersectionObserver
-      const checks = spyOn(api, 'checkReplies').mockResolvedValue({ available: [false, true, true] })
+      const checks = spyOn(api, 'checkForks').mockResolvedValue({ available: [true, false, false, true, true, true] })
       const fork = spyOn(api, 'forkBefore').mockResolvedValue({ pane: target, sessionId: 'child' })
       const refresh = spyOn(api, 'refreshConversation').mockResolvedValue({
         reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: 'child' }), items: source.slice(0, last ? 9 : 6), hasMore: false },
@@ -125,14 +127,25 @@ describe('ChatView', () => {
         const unavailable = await screen.findByRole('button', { name: 'Cannot fork this reply' }) as HTMLButtonElement
         expect(unavailable.disabled).toBe(true)
         fireEvent.click(unavailable)
+        const disabledInput = screen.getByRole('button', { name: 'Cannot fork this message' }) as HTMLButtonElement
+        expect(disabledInput.disabled).toBe(true)
+        expect(disabledInput.querySelector('.rotate-45')).toBeTruthy()
+        fireEvent.click(disabledInput)
         expect(fork).not.toHaveBeenCalled()
         expect(checks).toHaveBeenCalledTimes(1)
-        expect(checks).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: mid.uuid, ts: mid.ts, afterReply: true, also: [[first.uuid, first.ts], [final.uuid, final.ts]] })
-        const point = last ? final : first
-        fireEvent.click(screen.getAllByRole('button', { name: 'Fork after this reply' })[Number(last)])
+        expect(checks).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: source[0].uuid, ts: source[0].ts,
+          afterReply: false, inputIndices: [0, 2, 4], also: [mid, source[2], first, source[6], final].map(i => [i.uuid, i.ts]) })
+        const point = input ? source[6] : last ? final : first
+        const button = input ? screen.getAllByRole('button', { name: 'Fork before this message' })[1]
+          : screen.getAllByRole('button', { name: 'Fork after this reply' })[Number(last)]
+        if (input) {
+          expect(button.previousElementSibling?.tagName).toBe('SPAN')
+          expect(button.nextElementSibling?.getAttribute('aria-label')).toBe('Copy')
+        }
+        fireEvent.click(button)
         expect(screen.getByText('Forking conversation…')).toBeTruthy()
         await flush()
-        expect(fork).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: point.uuid, ts: point.ts, afterReply: true })
+        expect(fork).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: point.uuid, ts: point.ts, ...(!input && { afterReply: true }) })
         expect(go).toHaveBeenCalledWith(target)
         expect(useStore.getState().chats['box:%1'].items).toEqual(source)
         view.rerender(renderPane(target))

@@ -1,4 +1,4 @@
-import { replyChecks, type ReplyPoint } from './ReplyFork.tsx'
+import { forkChecks, type ReplyPoint } from './ForkButton.tsx'
 import { useMessageNavigation } from './MessageNavigation.tsx'
 import { type RefreshOptions, changeConversation, isClearing, waitForConnection, recoverConnection } from '../../lib/clearConversation.ts'
 import { readingPosition, rememberReadingPosition } from '../../lib/readingPosition.ts'
@@ -378,18 +378,18 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
   }, [host, pane, agent, source, onFork])
 
   const supportsFork = !!onFork && (agent === 'codex' || agent === 'claude' || agent === 'antigravity')
-  const replyActions = useMemo(() => {
+  const buttonActions = useMemo(() => {
     if (!source || !agent || !supportsFork || !running || sideConversation) return
-    return { observe: replyChecks(host, pane, agent, source), run: fork }
+    return { observe: forkChecks(host, pane, agent, source), run: fork }
   }, [host, pane, agent, source, supportsFork, running, sideConversation, fork])
 
   const forkActions = useMemo(() => {
-    if (!replyActions || !source || !agent || waiting) return
+    if (!buttonActions || !source || !agent || waiting) return
     return {
       run: fork,
       check: (item: UserItem) => api.checkFork(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts }),
     }
-  }, [replyActions, source, waiting, agent, fork, host, pane])
+  }, [buttonActions, source, waiting, agent, fork, host, pane])
 
   const rewind = useCallback(async (text: string) => {
     const short = text.length > 60 ? `${text.slice(0, 60)}…` : text
@@ -435,9 +435,9 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
   const rowView = (r: (typeof rows)[number]) => {
     switch (r.type) {
       case 'user':
-        return <UserMessage row={r} />
+        return <UserMessage row={r} showFork={supportsFork} buttonActions={waiting ? undefined : buttonActions} />
       case 'assistant':
-        return <AssistantTurn row={r} live={working} showFork={supportsFork} replyActions={waiting ? undefined : replyActions}
+        return <AssistantTurn row={r} live={working} showFork={supportsFork} buttonActions={waiting ? undefined : buttonActions}
           anchorParts liveItems={r.key === mergedLiveRow ? live : undefined} />
       case 'command':
         return <CommandRow row={r} />

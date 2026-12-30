@@ -21,7 +21,7 @@ import type { MenuItem } from '../ui/primitives.tsx'
 import { contextMenu, copyItem, ContextMenuPopup } from '../ui/ContextMenu.tsx'
 import { Fold, useFold } from '../ui/Fold.tsx'
 import { SpecialTool, ToolGroup, TurnSettled, useArrived } from './Tools.tsx'
-import { ReplyFork, type ReplyActions } from './ReplyFork.tsx'
+import { ForkButton, type ForkButtonActions } from './ForkButton.tsx'
 import { ChatAgent, ChatHost } from './agent.ts'
 import { linkedPages, usePages } from '../../lib/pages.ts'
 import { PageRows } from '../pages/shared.tsx'
@@ -182,7 +182,7 @@ function MessageActions({ item, desktop, close, tools }: {
   )
 }
 
-export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row, { type: 'user' }> }) {
+export const UserMessage = memo(function UserMessage({ row, showFork, buttonActions }: { row: Extract<Row, { type: 'user' }>; showFork?: boolean; buttonActions?: ForkButtonActions }) {
   const { item } = row
   const rewind = useContext(ChatRewind)
   const [desktop, setDesktop] = useState<{ x: number; y: number }>()
@@ -233,6 +233,7 @@ export const UserMessage = memo(function UserMessage({ row }: { row: Extract<Row
         {item.queued && <span className="mr-1">Sent while the agent was working ·</span>}
         <div className="flex items-center gap-1 whitespace-nowrap">
           <span>{messageTime(item.ts)}</span>
+          {showFork && <ForkButton key={JSON.stringify([item.uuid, item.ts])} point={item} actions={buttonActions} />}
           <CopyButton text={item.text} />
           {rewind && (
             <button
@@ -494,7 +495,7 @@ function PageCards({ text }: { text: string }) {
   return <PageRows pages={pages} className="my-3" />
 }
 
-export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, anchorParts, liveItems, showFork, replyActions }: { showFork?: boolean; replyActions?: ReplyActions; row: Extract<Row, { type: 'assistant' }>; live: boolean; foldText?: boolean; anchorParts?: boolean; liveItems?: LiveItem[] }) {
+export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, anchorParts, liveItems, showFork, buttonActions }: { showFork?: boolean; buttonActions?: ForkButtonActions; row: Extract<Row, { type: 'assistant' }>; live: boolean; foldText?: boolean; anchorParts?: boolean; liveItems?: LiveItem[] }) {
   const text = row.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n\n')
   // Native resume (notably Claude SDK forks) may omit the turn_duration
   // marker. The last saved answer still gets its footer when the CLI is idle.
@@ -523,7 +524,7 @@ export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, 
         {footer && (
           <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-1 whitespace-nowrap text-[12px] text-fg-3 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 max-sm:opacity-100">
             {text && <CopyButton text={text} className="-ml-1.5" />}
-            {text && showFork && row.reply && <ReplyFork key={JSON.stringify([row.reply.uuid, row.reply.ts, row.open])} point={row.reply} actions={endsInText ? replyActions : undefined} />}
+            {text && showFork && row.reply && <ForkButton key={JSON.stringify([row.reply.uuid, row.reply.ts, row.open])} point={row.reply} actions={endsInText ? buttonActions : undefined} />}
             <span>{messageTime(row.ts)}</span>
             {row.durationMs ? <span>· worked {duration(row.durationMs)}</span> : null}
           </div>

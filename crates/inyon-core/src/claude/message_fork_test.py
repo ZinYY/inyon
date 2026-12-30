@@ -35,6 +35,9 @@ class MessageForkTests(unittest.TestCase):
             before = path.read_bytes()
             funcs['client'] = lambda *_: self.fail('preflight started a process')
             self.assertEqual(funcs['check'](dict(data, message='next')), {'canFork': True})
+            batch = funcs['check'](dict(data, message='first', inputIndices=[0, 1, 2],
+                                        also=[['steer', 'stamp'], ['next', 'stamp']]))
+            self.assertEqual(batch['available'], [True, False, True])
             blocked = funcs['check'](dict(data, message='steer'))
             self.assertFalse(blocked['canFork'])
             self.assertIn('first input', blocked['reason'])
@@ -113,7 +116,7 @@ class MessageForkTests(unittest.TestCase):
             path = Path(tmp) / 'projects/san-diego/trip.jsonl'
             path.parent.mkdir(parents=True)
             blocks = [dict(type='thinking', thinking='parks'), dict(type='text', text='Balboa Park')]
-            rows = [dict(uuid='u', type='user', message=dict(role='user',content='San Diego?')),
+            rows = [dict(uuid='u', parentUuid=None, timestamp='start', type='user', message=dict(role='user',content='San Diego?')),
                     dict(uuid='a', parentUuid='u', type='assistant', timestamp='stamp', message=dict(role='assistant',content=blocks)),
                     dict(uuid='b', parentUuid='a', type='assistant', timestamp='stamp',
                          message=dict(role='assistant',content=blocks, stop_reason='tool_use'))]
@@ -122,6 +125,8 @@ class MessageForkTests(unittest.TestCase):
             self.assertEqual(funcs['check'](dict(data, also=[['a:0','stamp'], ['b:1','stamp'], ['a:1','old']])),
                              {'available': [True, False, False, False]})
             self.assertEqual(funcs['resolve'](data), 'a')
+            self.assertEqual(funcs['check'](dict(data, inputIndices=[1,2], also=[['u','start'], ['gone','start']])),
+                             {'available': [True, True, False]})
 
     def test_agy_reply_needs_done_and_matching_native_identity(self):
         funcs = helpers('../agents/antigravity_timing.py')
@@ -139,3 +144,20 @@ class MessageForkTests(unittest.TestCase):
             self.assertEqual(funcs['check'](dict(data, also=[['s1:x',stamp], ['s2:x',stamp], ['s3:x',stamp]])),
                              {'available': [True, False, False, False]})
             self.assertEqual(funcs['resolve'](data)[-1], 0)
+
+    def test_mixed_footers_share_one_read_and_match_user_menu(self):
+        funcs = helpers('../agents/antigravity_timing.py')
+        reads = []
+        def history(data):
+            reads.append(True)
+            return None, records, None
+        funcs['agy_history'] = history
+        records = {i: dict(type=kind, created_at='stamp', status='DONE', content='Balboa Park')
+                   for i,kind in enumerate(('USER_INPUT','PLANNER_RESPONSE','USER_INPUT','USER_INPUT'))}
+        data = dict(kind='antigravity', sessionId='trip', transcript='unused', ts='stamp')
+        ids = ['s0', 's1:x', 's2', 's3']
+        batch = funcs['check'](dict(data, message=ids[0], inputIndices=[0,2,3], also=[[k,'stamp'] for k in ids[1:]]))
+        self.assertEqual(reads, [True])
+        self.assertEqual(batch['available'], [True,True,True,False])
+        for i in (0,2,3):
+            self.assertEqual(batch['available'][i], funcs['check'](dict(data,message=ids[i]))['canFork'])

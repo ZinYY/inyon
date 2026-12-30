@@ -443,7 +443,7 @@ export const api = {
   gitCommit: (host: string, pane: string, message: string) => request<{ commit: string }>('POST', `${panePath(host, pane)}/git/commit`, { message }, 70_000),
   gitPush: (host: string, pane: string) => request('POST', `${panePath(host, pane)}/git/push`, undefined, 100_000),
   /** a copy of the conversation in a new window next to this one */
-  checkReplies: (host: string, pane: string, point: ForkPoint & { afterReply: true; also: [string, string][] }) =>
+  checkForks: (host: string, pane: string, point: ForkPoint & { afterReply: boolean; inputIndices: number[]; also: [string, string][] }) =>
     request<{ available: boolean[] }>('POST', `${panePath(host, pane)}/fork-before/check`, point, 12_000),
   checkFork: (host: string, pane: string, point: ForkPoint) =>
     request<ForkCheck>('POST', `${panePath(host, pane)}/fork-before/check`, point, 12_000),

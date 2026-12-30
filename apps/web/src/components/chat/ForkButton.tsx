@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { GitFork, Loader2 } from 'lucide-react'
 import type { AgentKind } from '@inyon/protocol'
+import type { UserItem } from '../../lib/chat.ts'
 import { api } from '../../lib/api.ts'
 
 export type ReplyPoint = { uuid: string; ts: string; draft: string }
-type Entry = { point: ReplyPoint; show: (allowed: boolean) => void }
+type MessagePoint = UserItem | ReplyPoint
+type Entry = { point: MessagePoint; show: (allowed: boolean) => void }
 
 // One observer per conversation. Batch only nearby footers, including those
 // revealed by paging back. Don't send the reply body or draft to the server.
-export function replyChecks(host: string, pane: string, agent: AgentKind, sessionId: string) {
+export function forkChecks(host: string, pane: string, agent: AgentKind, sessionId: string) {
   const watching = new Map<Element, Entry>()
   const pending = new Set<Entry>()
   let observer: IntersectionObserver | undefined
@@ -25,9 +27,11 @@ export function replyChecks(host: string, pane: string, agent: AgentKind, sessio
     for (const entry of batch) pending.delete(entry)
     try {
       const [first, ...rest] = batch
-      const { available } = await api.checkReplies(host, pane, {
+      const { available } = await api.checkForks(host, pane, {
         agent, sessionId, message: first.point.uuid, ts: first.point.ts,
-        afterReply: true, also: rest.map(({ point }) => [point.uuid, point.ts]),
+        afterReply: 'draft' in first.point,
+        inputIndices: batch.flatMap(({ point }, index) => 'kind' in point ? [index] : []),
+        also: rest.map(({ point }) => [point.uuid, point.ts]),
       })
       batch.forEach((entry, i) => entry.show(available[i] === true))
     } catch {
@@ -37,7 +41,7 @@ export function replyChecks(host: string, pane: string, agent: AgentKind, sessio
       schedule()
     }
   }
-  return (element: Element, point: ReplyPoint, show: Entry['show']) => {
+  return (element: Element, point: MessagePoint, show: Entry['show']) => {
     const entry = { point, show }
     watching.set(element, entry)
     if (typeof IntersectionObserver === 'undefined') {
@@ -67,14 +71,14 @@ export function replyChecks(host: string, pane: string, agent: AgentKind, sessio
   }
 }
 
-export type ReplyActions = {
-  observe: ReturnType<typeof replyChecks>
-  run: (point: ReplyPoint) => void
+export type ForkButtonActions = {
+  observe: ReturnType<typeof forkChecks>
+  run: (point: MessagePoint) => void
 }
 
-export function ReplyFork({ point, actions }: { point: ReplyPoint; actions?: ReplyActions }) {
+export function ForkButton({ point, actions }: { point: MessagePoint; actions?: ForkButtonActions }) {
   const ref = useRef<HTMLButtonElement>(null)
-  const [check, setCheck] = useState<{ owner: ReplyActions; allowed: boolean }>()
+  const [check, setCheck] = useState<{ owner: ForkButtonActions; allowed: boolean }>()
   const allowed = actions && check?.owner === actions ? check.allowed : undefined
   useEffect(() => {
     if (!actions || !ref.current || allowed !== undefined) return
@@ -85,7 +89,9 @@ export function ReplyFork({ point, actions }: { point: ReplyPoint; actions?: Rep
     return () => { active = false; stop() }
   }, [actions, point.uuid, point.ts, allowed])
   const checking = !!actions && allowed === undefined
-  const label = checking ? 'Checking fork…' : allowed ? 'Fork after this reply' : 'Cannot fork this reply'
+  const label = checking ? 'Checking fork…' : 'kind' in point
+    ? (allowed ? 'Fork before this message' : 'Cannot fork this message')
+    : (allowed ? 'Fork after this reply' : 'Cannot fork this reply')
   return (
     <button type="button" ref={ref} title={label} aria-label={label} disabled={!allowed}
       className="inline-flex items-center justify-center rounded-md px-1.5 py-1 text-fg-3 enabled:hover:bg-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-50"
