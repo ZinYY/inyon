@@ -115,75 +115,37 @@ fn ms_of(t: &str) -> u64 {
 
 // ---------- Claude Code ----------
 
-/// ~/.claude/projects/<folder>/<id>.jsonl. A /rename is written as a "custom-title" line and Claude
-/// names each conversation itself ("ai-title"); both are repeated as it goes on, so the last part
-/// of the file has the latest. The first prompt is near the top, after a few bookkeeping lines.
+/// One local reader for the whole folder. A title copied by /clear may be
+/// repeated at the very end of a large file. Always keep the provenance
+/// at the beginning as well as later renames, in their original order.
 pub fn claude_script(cwd: &str) -> String {
     format!(
         r#"cd "$HOME/.claude/projects/"{} 2>/dev/null || exit 0
+for p in python3 python; do
+  if "$p" -I -S -c 'import sys; sys.exit(sys.version_info < (3, 7))' </dev/null >/dev/null 2>&1; then exec "$p" -I -S -; fi
+done
+# Hosts without Python still use the same title state machine.
 ls -t -- *.jsonl 2>/dev/null | head -n 80 | while IFS= read -r f; do
   printf '\036%s\t%s\n' {} "$f"
-  echo '@@T'; tail -c 262144 "$f" 2>/dev/null | grep -E '"type":"(custom-title|ai-title)"' | tail -n 12 | cut -c1-1200
-  echo '@@U'; head -c 131072 "$f" 2>/dev/null | grep -F '"type":"user"' | head -n 8 | cut -c1-2400
+  head -c 262144 "$f" 2>/dev/null | grep -E '"type":"(derived-from|custom-title|ai-title|user)"' | cut -c1-2400
+  tail -c 262144 "$f" 2>/dev/null | grep -E '"type":"(custom-title|ai-title)"|<command-name>/rename</command-name>' | cut -c1-2400
 done"#,
         shq(&claude_slug(cwd)),
         mtime_of("\"$f\"")
     )
 }
 
-/// The user's own words in a Claude "user" line, or nothing for a command, a tool result or the like.
-fn claude_prompt(line: &str) -> Option<String> {
-    if !line.contains("\"type\":\"user\"") || re!(r#""isMeta":true|"isSidechain":true"#).is_match(line) {
-        return None;
-    }
-    let from = line.find("\"message\":").unwrap_or(0);
-    let at = from + line[from..].find("\"content\":")?;
-    let rest = &line[at + 10..];
-    let text = if rest.starts_with('"') {
-        Some(json_string_at(rest, 1))
-    } else if rest.starts_with(r#"[{"type":"text""#) {
-        field(rest, "text")
-    } else {
-        None
-    };
-    let text = text.filter(|t| !t.is_empty())?;
-    if re!(r"<(command-name|local-command-stdout|local-command-stderr)>|^\s*Caveat:").is_match(&text) {
-        return None;
-    }
-    Some(one_line(&text)).filter(|t| !t.is_empty())
-}
-
 pub fn parse_claude(stdout: &str) -> Vec<PastConversation> {
     let mut out = vec![];
     for block in stdout.split('\u{1e}').skip(1) {
-        let mut lines = block.split('\n');
-        let head = lines.next().unwrap_or("");
-        let mut cols = head.split('\t');
-        let t = cols.next().unwrap_or("");
-        let Some(file) = cols.next() else { continue };
-        let id = re!(r"\.jsonl$").replace(file, "").into_owned();
-        if id.is_empty() || !has_uuid(&id) {
-            continue;
-        }
-        let mut section = "";
-        let (mut custom, mut ai, mut prompt): (Option<String>, Option<String>, Option<String>) = (None, None, None);
-        for l in lines {
-            if l == "@@T" || l == "@@U" {
-                section = if l == "@@T" { "@@T" } else { "@@U" };
-            } else if section == "@@T" {
-                if l.starts_with(r#"{"type":"custom-title""#) {
-                    custom = field(l, "customTitle").or(custom);
-                } else if l.starts_with(r#"{"type":"ai-title""#) {
-                    ai = field(l, "aiTitle").or(ai);
-                }
-            } else if section == "@@U" && prompt.is_none() {
-                prompt = claude_prompt(l);
-            }
-        }
-        // nothing was said: Claude's own picker leaves these out, and they can't be resumed
-        let title = [one_line(custom.as_deref().unwrap_or("")), one_line(ai.as_deref().unwrap_or(""))].into_iter().find(|t| !t.is_empty()).or(prompt);
+        let Some((header, records)) = block.split_once('\n') else { continue };
+        let Some((t, file)) = header.trim_end().split_once('\t') else { continue };
+        let Some(id) = file.strip_suffix(".jsonl") else { continue };
+        if id.is_empty() || !is_session_id_str(Some(id), Some(AgentKind::Claude)) { continue; }
+        let state = crate::claude::titles::parse_state(records, id);
+        let title = state.display().or(state.prompt);
         if let Some(title) = title.filter(|t| !t.is_empty()) {
-            out.push(PastConversation { id, title, at: ms_of(t), current: None });
+            out.push(PastConversation { id: id.to_owned(), title, at: ms_of(t), current: None });
         }
     }
     out
@@ -515,7 +477,8 @@ async fn opencode_conversations(host: &Host, cwd: &str, limit: u32) -> HubResult
 /// The agent's past conversations in `cwd` on the machine, newest first (at most `limit`, 50 in the TS).
 pub async fn list_conversations(host: &Host, kind: AgentKind, cwd: &str, limit: u32) -> HubResult<Vec<PastConversation>> {
     let list = match kind {
-        AgentKind::Claude => parse_claude(&host.exec(&claude_script(cwd), ExecOptions::timeout(30_000)).await?.stdout),
+        AgentKind::Claude => parse_claude(&host.exec(&claude_script(cwd),
+            ExecOptions::input(crate::claude::titles::history_script()).with_timeout(30_000)).await?.stdout),
         AgentKind::Codex => parse_codex(&host.exec(&codex_script(cwd), ExecOptions::timeout(30_000)).await?.stdout),
         AgentKind::Copilot => parse_copilot(&host.exec(&copilot_script(), ExecOptions::timeout(30_000)).await?.stdout, cwd),
         AgentKind::Opencode => opencode_conversations(host, cwd, limit).await?,

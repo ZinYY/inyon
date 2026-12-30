@@ -174,6 +174,41 @@ fn claude_lists_the_folder_newest_first_with_rename_over_the_made_up_title_over_
 }
 
 #[test]
+fn claude_past_sessions_share_the_live_title_after_clear_and_keep_real_renames() {
+    let home = fixture();
+    let d = day();
+    for n in 40..=43 {
+        let name = json!({"type":"custom-title","customTitle":"Balboa Park","sessionId":id(n)});
+        let mut rows = vec![
+            name.clone(),
+            json!({"type":"derived-from","sessions":[{"type":"claude_code_session","via":"clear"}]}),
+            user_line(json!("<command-name>/clear</command-name>"), json!({})),
+            user_line(json!("Wrong session"), json!({"sessionId":id(99)})),
+            user_line(json!("<pasted_content id=\"x\">Where to walk in La Jolla?\nAttached files:\n/tmp/map</pasted_content>"), json!({})),
+            json!({"type":"assistant","message":{"content":"x".repeat(550000)}}),
+            name.clone(), name.clone(),
+            json!({"type":"custom-title","customTitle":"Other terminal","sessionId":id(99)}),
+        ];
+        match n {
+            41 => rows.push(json!({"type":"ai-title","aiTitle":"Coastal trails"})),
+            42 => rows.push(user_line(json!("<command-name>/rename</command-name><command-args>Balboa Park</command-args>"), json!({}))),
+            43 => rows.push(json!({"type":"custom-title","customTitle":"Weekend in San Diego"})),
+            _ => {}
+        }
+        file(&home, &format!(".claude/projects/-work-app/{}.jsonl", id(n)), &rows, d + n as u64);
+    }
+    run(|| async {
+        pane(Some(json!({"kind":"claude","sessionId":id(40)})));
+        let list = pane_conversations("convos", "%7", None).await.unwrap().conversations;
+        for (n, expected) in [(40, "Where to walk in La Jolla?"), (41, "Coastal trails"), (42, "Balboa Park"), (43, "Weekend in San Diego")] {
+            let item = list.iter().find(|c| c.id == id(n)).unwrap();
+            assert_eq!(item.title, expected);
+            assert_eq!(item.current, (n == 40).then_some(true));
+        }
+    });
+}
+
+#[test]
 fn claude_a_folder_with_no_transcripts_has_none() {
     let _home = fixture();
     run(|| async {

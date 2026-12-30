@@ -6,7 +6,7 @@ import sys
 LIMIT = 262144
 
 
-def project(raw, include_prompt=True):
+def project(raw, include_prompt=True, session=None):
     prompt = False
     for line in raw.splitlines():
         try:
@@ -14,6 +14,8 @@ def project(raw, include_prompt=True):
         except (ValueError, UnicodeError):
             continue
         if not isinstance(e, dict) or e.get('isSidechain'):
+            continue
+        if session is not None and isinstance(e.get('sessionId'), str) and e['sessionId'] != session:
             continue
         kind = e.get('type')
         row = {'type': kind}
@@ -52,7 +54,7 @@ def project(raw, include_prompt=True):
         yield row
 
 
-def read(path, end=None):
+def read(path, end=None, session=None):
     with open(path, 'rb') as f:
         f.seek(0, 2)
         size = f.tell() if end is None else min(end, f.tell())
@@ -61,7 +63,7 @@ def read(path, end=None):
         # A prefix may stop in the middle of a record. Never use an incomplete row.
         if size > len(head) or (head and not head.endswith(b'\n')):
             head = head.rsplit(b'\n', 1)[0] if b'\n' in head else b''
-        rows = list(project(head))
+        rows = list(project(head, session=session))
         # A normal transcript needs no extra prefix. Its existing metadata pass
         # already reads native titles; seed only clear children needing provenance.
         if end is None or any(r['type'] == 'derived-from' and any(
@@ -73,7 +75,7 @@ def read(path, end=None):
             tail = f.read(LIMIT)
             # The seek might be mid-record; discarding the first line is conservative.
             tail = tail.split(b'\n', 1)[1] if b'\n' in tail else b''
-            yield from project(tail, False)
+            yield from project(tail, False, session=session)
 
 
 if __name__ == '__main__':

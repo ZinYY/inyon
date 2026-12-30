@@ -43,6 +43,15 @@ class ProjectionTests(unittest.TestCase):
             self.assertEqual(list(read(path, len(initial))), list(project(initial)))
             self.assertLess(len(json.dumps(full)), 1000)
 
+    def test_foreign_record_does_not_consume_the_first_prompt(self):
+        rows = lines(
+            {'type': 'user', 'sessionId': 'old', 'message': {'content': 'Old topic'}},
+            {'type': 'user', 'sessionId': 'new', 'message': {'content': 'San Diego coastline'}},
+            {'type': 'custom-title', 'sessionId': 'old', 'customTitle': 'Old title'},
+        )
+        result = list(project(rows, session='new'))
+        self.assertEqual([r['message']['content'] for r in result], ['San Diego coastline'])
+
     def test_partial_json_and_sidechains_never_supply_a_title(self):
         self.assertEqual(list(project(b'{"type":"custom-title","customTitle":"partial')), [])
         self.assertEqual(list(project(lines({'type': 'custom-title', 'customTitle': 'child', 'isSidechain': True}))), [])

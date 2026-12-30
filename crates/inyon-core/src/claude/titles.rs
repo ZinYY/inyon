@@ -86,14 +86,23 @@ fn read_command(path: &str, end: Option<u64>) -> String {
         shq(PROJECT), shq(path), end.map(|n| n.to_string()).unwrap_or_else(|| "all".into()))
 }
 
+pub(crate) fn history_script() -> Vec<u8> {
+    let reader = PROJECT.split("if __name__").next().unwrap();
+    format!("{reader}\n{}", include_str!("past_titles.py")).into_bytes()
+}
+
 pub fn parse(text: &str, session: &str) -> Option<String> {
+    parse_state(text, session).display()
+}
+
+pub(crate) fn parse_state(text: &str, session: &str) -> TitleState {
     let mut state = TitleState::default();
     for line in text.lines() {
         let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         if e.get("sessionId").and_then(|x| x.as_str()).is_some_and(|id| id != session) { continue; }
         state.apply(&e);
     }
-    state.display()
+    state
 }
 
 #[cfg(test)]
