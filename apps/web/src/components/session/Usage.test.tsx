@@ -1,9 +1,11 @@
-import { expect, spyOn, test } from 'bun:test'
+import { afterAll, expect, mock, spyOn, test } from 'bun:test'
 import { api } from '../../lib/api.ts'
 import { screen } from '@testing-library/react'
 import { contextOf, contextDescription, quotaOf, quotaLabel, UsagePanel, UsageSummary } from './Usage.tsx'
 import { chatInfo, host } from '../../test/fixtures.ts'
 import { renderSettled } from '../../test/render.tsx'
+
+afterAll(() => mock.restore())
 
 test('context keeps zero, accepts percentage-only status and uses a newer request after compaction', () => {
   expect(contextOf({ updatedAt: 1000, contextUsed: 0, contextSize: 100000 })).toMatchObject({ used: 0, pct: 0 })
