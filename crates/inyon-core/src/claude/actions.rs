@@ -2716,6 +2716,11 @@ pub async fn fork_before(host_id: &str, pane_id: &str, mut point: ForkPoint) -> 
         agent: Some(kind), session: child.clone(), fresh_fork: true, allow_prompt: true, ..Default::default()
     }).await;
     let discovered = now_ms();
+    // A definitive launch failure is already a final receipt. Let the UI
+    // keep the original draft instead of starting a second discovery loop.
+    if let Err(e) = &ready {
+        if e.status == Some(422) { return Err(http(409, e.message.clone())); }
+    }
     let live = registry().pane_agent(host_id, &target);
     let verified = live.as_ref().is_some_and(|a| a.kind == kind && a.session_id.as_deref() != Some(source.as_str())
         && child.as_ref().is_none_or(|s| a.session_id.as_ref() == Some(s)));

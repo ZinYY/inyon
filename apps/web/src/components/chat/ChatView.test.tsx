@@ -153,7 +153,16 @@ describe('ChatView', () => {
           expect(button.nextElementSibling?.getAttribute('aria-label')).toBe('Rewind to here')
           expect(button.nextElementSibling?.nextElementSibling?.getAttribute('aria-label')).toBe('Copy')
         }
-        fireEvent.click(button)
+        if (input) fireEvent.click(button)
+        else {
+          const more = button.parentElement!.firstElementChild!
+          expect(more.getAttribute('aria-label')).toBe('More reply actions')
+          expect(more.nextElementSibling?.getAttribute('aria-label')).toBe('Copy')
+          fireEvent.click(more)
+          expect(screen.getAllByRole('menuitem').map(el => el.textContent)).toEqual(['Copy', 'Fork'])
+          fireEvent.click(screen.getByRole('menuitem', { name: 'Fork' }))
+          expect(checks).toHaveBeenCalledTimes(1)
+        }
         expect(screen.getByText(input ? 'Fork before this message?' : 'Fork after this reply?')).toBeTruthy()
         expect(fork).not.toHaveBeenCalled()
         fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
@@ -291,6 +300,10 @@ describe('ChatView', () => {
       load([item.user('San Diego?'), item.text('Balboa Park'), item.end()], chatInfo({ sessionId: 'current', agent: 'codex' }))
       expect(await screen.findByRole('button', { name: 'Fork before this message' }, { timeout: 2200 })).toBeTruthy()
       expect((screen.getByRole('button', { name: 'Cannot fork this reply' }) as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: 'More reply actions' }))
+      const denied = screen.getByRole('menuitem', { name: 'Cannot fork' })
+      expect(denied.querySelector('.rotate-45')).toBeTruthy()
+      fireEvent.click(denied)
       expect(checks).toHaveBeenCalledTimes(2)
       expect(fork).not.toHaveBeenCalled()
     } finally { globalThis.IntersectionObserver = observer; checks.mockRestore(); fork.mockRestore() }

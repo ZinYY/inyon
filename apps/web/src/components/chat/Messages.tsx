@@ -14,7 +14,7 @@ import { AgentSpinner } from '../ui/status.tsx'
 import { AntigravityMark, CodexMark, TileMark } from '../ui/AgentMarks.tsx'
 import { CopyButton, Markdown } from './Markdown.tsx'
 import type { ForkCheck } from '../../lib/api.ts'
-import { Button, type MenuItem } from '../ui/primitives.tsx'
+import { Button, Menu, type MenuItem } from '../ui/primitives.tsx'
 import { contextMenu, copyItem, ContextMenuPopup } from '../ui/ContextMenu.tsx'
 import { Fold, useFold } from '../ui/Fold.tsx'
 import { SpecialTool, ToolGroup, TurnSettled, useArrived } from './Tools.tsx'
@@ -32,6 +32,29 @@ export const ChatFork = createContext<{
   check: (item: UserItem) => Promise<ForkCheck>
   run: (item: UserItem) => void
 } | undefined>(undefined)
+
+function ReplyActions({ text, run, checking }: { text: string; run?: () => void; checking?: boolean }) {
+  return (
+    <>
+      <Menu width={200} trigger={({ open, toggle, ref }) => (
+        <button ref={ref} type="button" title="More reply actions" aria-label="More reply actions" aria-haspopup="menu"
+          aria-expanded={open} className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-hover hover:text-fg"
+          onClick={event => { event.stopPropagation(); toggle() }}>
+          <Ellipsis className="size-4" />
+        </button>
+      )} items={[
+        copyItem('copy', 'Copy', text, 'Reply'),
+        {
+          key: 'fork', label: checking ? 'Checking fork…' : run ? 'Fork' : 'Cannot fork',
+          disabled: !run,
+          icon: checking ? <Loader2 className="size-4 animate-spin" /> : <ActionIcon icon={GitFork} disabled={!run} />,
+          onSelect: () => run?.(),
+        },
+      ]} />
+      <CopyButton text={text} />
+    </>
+  )
+}
 
 // Mount only for the open menu. A late result cannot enable a different prompt,
 // even if both messages have identical text or the same step index after rewind.
@@ -442,8 +465,11 @@ export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, 
         {!row.open && text.includes('/pages/') && <PageCards text={text} />}
         {footer && (
           <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-1 whitespace-nowrap text-[12px] text-fg-3">
-            {text && <CopyButton text={text} className="-ml-1.5" />}
-            {text && showFork && row.reply && <ForkButton key={JSON.stringify([row.reply.uuid, row.reply.ts, row.open])} point={row.reply} actions={endsInText ? buttonActions : undefined} />}
+            {text && (showFork && row.reply
+              ? <ForkButton key={JSON.stringify([row.reply.uuid, row.reply.ts, row.open])} point={row.reply}
+                  actions={endsInText ? buttonActions : undefined}
+                  before={(run, checking) => <ReplyActions text={text} run={run} checking={checking} />} />
+              : <ReplyActions text={text} />)}
             <span>{messageTime(row.ts)}</span>
             {row.durationMs ? <span>· worked {duration(row.durationMs)}</span> : null}
           </div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { GitFork, Loader2, RefreshCw, RotateCcw, Pencil } from 'lucide-react'
 import type { AgentKind } from '@inyon/protocol'
 import type { UserItem } from '../../lib/chat.ts'
@@ -85,7 +85,8 @@ export function ActionIcon({ disabled, icon: Icon }: { disabled: boolean; icon: 
   )
 }
 
-export function ForkButton({ point, actions, rewind, edit }: {
+export function ForkButton({ point, actions, rewind, edit, before }: {
+  before?: (run: (() => void) | undefined, checking: boolean) => ReactNode
   point: MessagePoint; actions?: ForkButtonActions; rewind?: (item: UserItem) => void; edit?: () => void
 }) {
   const ref = useRef<HTMLButtonElement>(null)
@@ -124,7 +125,10 @@ export function ForkButton({ point, actions, rewind, edit }: {
   const rewindLabel = checking && rewind ? 'Checking rewind…' : canRewind ? 'Rewind to here' : 'Cannot rewind this message'
   const editLabel = checking ? 'Checking edit…' : allowed ? 'Edit message' : 'Cannot edit this message'
   const style = 'inline-flex items-center justify-center rounded-md px-1.5 py-1 text-fg-3 enabled:hover:bg-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-50'
+  // The menu shares the button's viewport check, including late denials.
+  const run = allowed && actions ? () => { void actions.run(point) } : undefined
   return (<>
+    {before?.(run, checking)}
     {edit && (
       <button type="button" title={editLabel} aria-label={editLabel} disabled={!allowed} className={style}
         onClick={(event) => { event.stopPropagation(); if (allowed) edit() }}>
@@ -136,7 +140,7 @@ export function ForkButton({ point, actions, rewind, edit }: {
       onClick={(event) => {
         event.stopPropagation()
         if (retry) setCheck(undefined)
-        else if (allowed) actions?.run(point)
+        else run?.()
       }}>
       {retry ? <RefreshCw className="size-4" /> : checking ? <Loader2 className="size-4 animate-spin" /> : (
         <ActionIcon icon={GitFork} disabled={!allowed} />

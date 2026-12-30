@@ -47,6 +47,11 @@ fn already_refreshing(before: Option<&str>, current: Option<&str>, reading: bool
     reading && before.zip(current).is_some_and(|(before, current)| before != current)
 }
 
+fn codex_launch_failed(lines: &[String]) -> bool {
+    lines.iter().rev().filter(|line| !line.trim().is_empty()).take(8).any(|line|
+        super::screen::unstyle(line).text.trim_start().starts_with("Error: account/read failed:"))
+}
+
 pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResult<RefreshedConversation> {
     let deadline = now_ms() + 90_000;
     let mut stable = 0;
@@ -136,6 +141,16 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
                     && (a.session_id.is_some() || (a.kind == AgentKind::Codex && registry().codex_is_empty(host, pane))))
         }) };
         if fast && !matches {
+            // The child may have exited before publishing a thread. Only
+            // inspect the new shell. Never paste into it or repeat creation.
+            if options.fresh_fork && options.agent == Some(AgentKind::Codex) && agent.is_none() {
+                let machine = registry().host(host)?;
+                if let Ok(frames) = crate::tmux::tmux::capture_panes(&machine, &[pane.to_owned()]).await {
+                    if frames.get(pane).is_some_and(|lines| codex_launch_failed(lines)) {
+                        return Err(http(422, format!("Fork created in {pane}, but Codex could not connect to the account service. Check the new terminal before retrying.")));
+                    }
+                }
+            }
             stable = 0;
             previous = None;
             sleep(80).await;
@@ -205,6 +220,12 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_codex_launch_is_distinct_from_a_startup_hint() {
+        assert!(codex_launch_failed(&["Error: account/read failed: workspace routing discovery failed".to_owned(), "$ ".to_owned()]));
+        assert!(!codex_launch_failed(&["› Error: account/read failed:".to_owned()]));
+    }
+
     #[test]
     fn only_a_changed_identity_with_its_own_reader_skips_reloading() {
         assert!(already_refreshing(Some("old"), Some("new"), true));
