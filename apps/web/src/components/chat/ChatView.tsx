@@ -360,22 +360,32 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
   }, [key])
   const source = chat?.info?.sessionId
   const fork = useCallback(async (item: UserItem | ReplyPoint) => {
-    if (!source || !agent || !onFork || !visible.current) return
+    if (!source || !agent || !onFork || !visible.current || isClearing(host, pane)) return
+    const after = 'draft' in item
+    const draft = after ? item.draft : item.text
+    const confirmed = await confirmAction({
+      title: after ? 'Fork after this reply?' : 'Fork before this message?',
+      body: after
+        ? 'The new session will include this reply.' + (draft ? ' The next message will be an unsent draft.' : '')
+        : 'The new session will start just before this message, with the message ready to edit.',
+      yes: 'Fork',
+    })
+    if (!confirmed || !visible.current || useStore.getState().chats[key]?.info?.sessionId !== source) return
     const options: RefreshOptions = { agent, allowPrompt: true }
     await changeConversation(host, pane, 'Forking conversation', async () => {
       const target = await api.forkBefore(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts,
-        ...('draft' in item && { afterReply: true }) })
+        ...(after && { afterReply: true }) })
       if (!target.pane || target.pane === pane || target.sessionId === source) throw new Error('Could not verify the new session.')
       if (target.sessionId) options.session = target.sessionId
       return target
     }, options, {
       messageFork: true,
       onReady: (target) => {
-        seedForkDraft(chatKey(host, target), 'draft' in item ? item.draft : item.text)
+        seedForkDraft(chatKey(host, target), draft)
         if (visible.current) onFork(target)
       },
     })
-  }, [host, pane, agent, source, onFork])
+  }, [host, pane, agent, source, onFork, key])
 
   const supportsFork = !!onFork && (agent === 'codex' || agent === 'claude' || agent === 'antigravity')
   const buttonActions = useMemo(() => {

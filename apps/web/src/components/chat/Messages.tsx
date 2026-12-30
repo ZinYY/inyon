@@ -9,13 +9,10 @@ import { agentDef, type AgentKind, type LiveItem } from '@inyon/protocol'
 import type { Part, Row, UserItem } from '../../lib/chat.ts'
 import { useStore, type PendingMessage } from '../../lib/store.ts'
 import { clock, duration, messageTime } from '../../lib/format.ts'
-import { haptic } from '../../lib/haptics.ts'
-import { useBackCloses } from '../../lib/back.ts'
 import { goalStatus } from '../../lib/goal.ts'
 import { AgentSpinner } from '../ui/status.tsx'
 import { AntigravityMark, CodexMark, TileMark } from '../ui/AgentMarks.tsx'
 import { CopyButton, Markdown } from './Markdown.tsx'
-import { createPortal } from 'react-dom'
 import type { ForkCheck } from '../../lib/api.ts'
 import type { MenuItem } from '../ui/primitives.tsx'
 import { contextMenu, copyItem, ContextMenuPopup } from '../ui/ContextMenu.tsx'
@@ -36,110 +33,10 @@ export const ChatFork = createContext<{
   run: (item: UserItem) => void
 } | undefined>(undefined)
 
-type Tap = { x: number; y: number; at: number }
-const narrow = () => window.innerWidth < 640
-const actionTarget = (target: EventTarget) => (target as Element).closest('button,a')
-
-// Keep a clear gap around the second tap so its trailing click cannot hit a menu item.
-function nearTap(x: number, y: number, hasFork: boolean) {
-  const vv = window.visualViewport
-  const minX = (vv?.offsetLeft ?? 0) + 8
-  const minY = (vv?.offsetTop ?? 0) + 8
-  const available = (vv?.width ?? window.innerWidth) - 16
-  const width = Math.min(available, hasFork ? 236 : 96)
-  const left = minX + Math.max(0, Math.min(x - minX - width / 2, available - width))
-  const above = y - 56 >= minY
-  return { left, width, top: above ? y - 56 : y + 12, transformOrigin: `${x - left}px ${above ? 'bottom' : 'top'}` }
-}
-
-// Native selection stays in charge of touch long presses. Only two nearby,
-// short taps on the same narrow-screen bubble open its actions.
-function useMessageToolbar() {
-  const bubble = useRef<HTMLDivElement>(null)
-  const toolbar = useRef<HTMLDivElement>(null)
-  const touch = useRef(false)
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const start = useRef<Tap | null>(null)
-  const last = useRef<Tap | null>(null)
-  const [position, place] = useState<{ top: number; right: number } | { x: number; y: number }>()
-  const cancel = () => {
-    clearTimeout(timer.current)
-    start.current = null
-    last.current = null
-  }
-  const show = () => {
-    const node = bubble.current
-    if (!node || narrow()) return
-    const rect = node.getBoundingClientRect()
-    const viewport = node.closest('[data-chat-scroll]')?.getBoundingClientRect()
-    place({ top: Math.max(4, (viewport?.top ?? 0) - 48, rect.top - 48), right: Math.max(8, window.innerWidth - rect.right) })
-  }
-  const showAt = (x: number, y: number) => {
-    place({ x, y })
-    haptic('select')
-  }
-  const hide = () => place(undefined)
-  useEffect(() => cancel, [])
-  const open = !!position
-  useBackCloses(open, hide)
-  useEffect(() => {
-    if (!open) return
-    const outside = (e: PointerEvent) => {
-      if (!toolbar.current?.contains(e.target as Node)) hide()
-    }
-    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') hide() }
-    document.addEventListener('pointerdown', outside, true)
-    document.addEventListener('keydown', escape)
-    document.addEventListener('scroll', hide, true)
-    window.addEventListener('resize', hide)
-    window.visualViewport?.addEventListener('resize', hide)
-    return () => {
-      document.removeEventListener('pointerdown', outside, true)
-      document.removeEventListener('keydown', escape)
-      document.removeEventListener('scroll', hide, true)
-      window.removeEventListener('resize', hide)
-      window.visualViewport?.removeEventListener('resize', hide)
-    }
-  }, [open])
-  return {
-    position, toolbar, hide, touch, show,
-    handlers: {
-      ref: bubble,
-      onPointerDown(e: React.PointerEvent) {
-        touch.current = e.pointerType === 'touch'
-        if (!touch.current || e.isPrimary === false || actionTarget(e.target)) return cancel()
-        start.current = { x: e.clientX, y: e.clientY, at: Date.now() }
-        if (!narrow()) timer.current = setTimeout(show, 400)
-      },
-      onPointerMove(e: React.PointerEvent) {
-        const p = start.current
-        if (p && Math.hypot(p.x - e.clientX, p.y - e.clientY) > 8) cancel()
-      },
-      onPointerUp(e: React.PointerEvent) {
-        const p = start.current
-        const prev = last.current
-        cancel()
-        const at = Date.now()
-        if (!p || !narrow() || at - p.at > 250 || Math.hypot(p.x - e.clientX, p.y - e.clientY) > 8) return
-        if (prev && at - prev.at <= 350 && Math.hypot(prev.x - e.clientX, prev.y - e.clientY) <= 28) {
-          showAt(e.clientX, e.clientY)
-        } else {
-          last.current = { x: e.clientX, y: e.clientY, at }
-        }
-      },
-      onDoubleClick(e: React.MouseEvent) {
-        // Touch browsers can synthesize dblclick after pointerup.
-        if (!touch.current && narrow() && !actionTarget(e.target)) showAt(e.clientX, e.clientY)
-      },
-      onPointerCancel: cancel,
-    },
-  }
-}
-
 // Mount only for the open menu. A late result cannot enable a different prompt,
 // even if both messages have identical text or the same step index after rewind.
-function MessageActions({ item, desktop, close, tools }: {
-  item: UserItem; desktop?: { x: number; y: number }; close: () => void; tools: ReturnType<typeof useMessageToolbar>
+function MessageActions({ item, desktop, close }: {
+  item: UserItem; desktop: { x: number; y: number }; close: () => void
 }) {
   const fork = useContext(ChatFork)
   const rewind = useContext(ChatRewind)
@@ -156,37 +53,20 @@ function MessageActions({ item, desktop, close, tools }: {
   const result = checked && checked.owner === fork ? checked.result : undefined
   const items: MenuItem[] = [copyItem('copy', 'Copy', item.text, 'Message')]
   if (fork) items.push({
-    key: 'fork', label: !result ? (desktop ? 'Checking fork…' : 'Checking…') : result.canFork ? 'Fork' : 'Cannot fork',
+    key: 'fork', label: !result ? 'Checking fork…' : result.canFork ? 'Fork' : 'Cannot fork',
     hint: result?.reason, disabled: !result?.canFork,
     icon: !result ? <Loader2 className="size-4 animate-spin" /> : <GitFork className="size-4" />,
     onSelect: () => { if (result?.canFork) fork.run(item) },
   })
-  if (desktop) {
-    if (rewind) items.push({ key: 'rewind', label: 'Rewind to here…', icon: <RotateCcw className="size-4" />, onSelect: () => rewind(item.text) })
-    return <ContextMenuPopup open={{ ...desktop, items }} onClose={close} />
-  }
-  const pos = tools.position
-  const style = pos && 'x' in pos ? nearTap(pos.x, pos.y, !!fork) : pos
-  return createPortal(
-    <div role="toolbar" aria-label="Message actions" ref={tools.toolbar} style={style}
-      className={clsx('fixed z-[80] flex h-11 items-center gap-0.5 rounded-2xl border border-line bg-elev px-1 shadow-lg',
-        pos && 'x' in pos && (style && style.top < pos.y ? 'animate-pop-up' : 'animate-pop'))}
-      onMouseDown={(e) => e.preventDefault()}>
-      {items.map((action) => (
-        <button key={action.key} type="button" disabled={action.disabled} title={typeof action.hint === 'string' ? action.hint : undefined}
-          className={clsx('flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-sm font-medium text-fg enabled:active:bg-hover disabled:cursor-default disabled:opacity-50',
-            (action.key === 'fork' || !fork) && 'grow')}
-          onClick={() => { close(); action.onSelect() }}>{action.icon}{action.label}</button>
-      ))}
-    </div>, document.body,
-  )
+  if (rewind) items.push({ key: 'rewind', label: 'Rewind to here…', icon: <RotateCcw className="size-4" />, onSelect: () => rewind(item.text) })
+  return <ContextMenuPopup open={{ ...desktop, items }} onClose={close} />
 }
 
 export const UserMessage = memo(function UserMessage({ row, showFork, buttonActions }: { row: Extract<Row, { type: 'user' }>; showFork?: boolean; buttonActions?: ForkButtonActions }) {
   const { item } = row
   const rewind = useContext(ChatRewind)
   const [desktop, setDesktop] = useState<{ x: number; y: number }>()
-  const tools = useMessageToolbar()
+  const touch = useRef(false)
   if (item.shell) {
     return (
       <div className="flex justify-end">
@@ -201,12 +81,11 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
   return (
     <div className="group flex flex-col items-end">
       <div
-        {...tools.handlers}
+        onPointerDown={(event) => { touch.current = event.pointerType === 'touch' }}
         onContextMenu={(e) => {
-          if (tools.touch.current || (e.nativeEvent as PointerEvent).pointerType === 'touch') {
-            if (!actionTarget(e.target)) tools.show()
-            return
-          }
+          // Touch selection belongs to the OS, even on narrow screens.
+          const pointer = (e.nativeEvent as PointerEvent).pointerType
+          if (pointer ? pointer === 'touch' : touch.current) return
           if (!e.defaultPrevented && !e.shiftKey) {
             setDesktop({ x: e.clientX, y: e.clientY })
             e.preventDefault()
@@ -214,7 +93,7 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
           }
         }}
         className={clsx(
-          'select-text max-sm:touch-manipulation relative min-w-0 max-w-[88%] whitespace-pre-wrap break-words rounded-3xl bg-bubble px-4 py-2.5 text-[15px] leading-[1.55] sm:max-w-[78%]',
+          'select-text relative min-w-0 max-w-[88%] whitespace-pre-wrap break-words rounded-3xl bg-bubble px-4 py-2.5 text-[15px] leading-[1.55] sm:max-w-[78%]',
         )}
       >
         {item.images > 0 && (
@@ -225,9 +104,8 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
         )}
         <MessageText text={item.text} />
       </div>
-      {(desktop || tools.position) && (
-        <MessageActions key={JSON.stringify([item.uuid, item.ts])} item={item} desktop={desktop} tools={tools}
-          close={() => { setDesktop(undefined); tools.hide() }} />
+      {desktop && (
+        <MessageActions key={JSON.stringify([item.uuid, item.ts])} item={item} desktop={desktop} close={() => setDesktop(undefined)} />
       )}
       <div className="mt-1 flex min-h-6 max-w-full flex-wrap items-center justify-end gap-x-1 px-1 text-[12px] text-fg-3 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 max-sm:opacity-100">
         {item.queued && <span className="mr-1">Sent while the agent was working ·</span>}

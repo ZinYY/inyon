@@ -47,7 +47,9 @@ try {
       const ctx = await browser.newContext({ ...devices['iPhone 13'], viewport: { width, height: 760 }, colorScheme: scheme, reducedMotion: scheme === 'light' ? 'reduce' : 'no-preference' })
       await ctx.route(/\/api\//, (r) => r.fulfill({ json: {} }))
       await ctx.route('**/api/session', (r) => r.fulfill({ json: { authed: true } }))
-      await ctx.route('**/fork-before/check', (r) => r.fulfill({ json: { canFork: true } }))
+      let mutations = 0
+      await ctx.route('**/fork-before', (r) => { mutations++; return r.abort() })
+      await ctx.route('**/fork-before/check', (r) => r.fulfill({ json: { canFork: true, available: [true, true, true] } }))
       await ctx.routeWebSocket(/\/ws(\?|$)/, (ws) =>
         ws.onMessage((m) => {
           const msg = JSON.parse(String(m))
@@ -75,13 +77,23 @@ try {
       await prompt.tap()
       if (await toolbar.isVisible()) problems.push(`${width}px ${scheme}: single tap opened actions`)
       await prompt.tap()
-      await toolbar.getByRole('button', { name: 'Fork', exact: true }).waitFor({ timeout: 3000 })
-      const bounds = await toolbar.boundingBox()
-      if (!bounds || await toolbar.evaluate((el) => el.scrollWidth > el.clientWidth) || bounds.x < 0 || bounds.x + bounds.width > width || bounds.y < 0 || bounds.y + bounds.height > 760) {
-        problems.push(`${width}px ${scheme}: double-tap actions outside viewport`)
+      if (await toolbar.isVisible() || await page.getByRole('menu').isVisible()) problems.push(`${width}px ${scheme}: double tap opened actions`)
+      for (const label of ['Fork before this message', 'Fork after this reply']) {
+        await page.getByRole('button', { name: label, exact: true }).last().tap({ timeout: 3500 })
+        const dialog = page.getByRole('dialog')
+        await dialog.getByText(label+'?', { exact: true }).waitFor({ timeout: 3000 })
+        const bounds = await dialog.boundingBox()
+        if (!bounds || bounds.x < -1 || bounds.x + bounds.width > width + 1 || bounds.y < -1 || bounds.y + bounds.height > 761) {
+          problems.push(`${width}px ${scheme}: confirmation outside viewport`)
+        }
+        await dialog.getByRole('button', { name: 'Cancel' }).tap()
+        await dialog.waitFor({ state: 'hidden', timeout: 3000 })
       }
+      await prompt.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Fork' }).waitFor({ timeout: 3000 })
       await page.keyboard.press('Escape')
-      checks += 2
+      if (mutations) problems.push(`${width}px ${scheme}: cancellation attempted a fork`)
+      checks += 5
       for (const [name, text] of Object.entries(typed)) {
         await box.fill(text)
         await page.waitForTimeout(100)

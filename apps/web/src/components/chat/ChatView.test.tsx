@@ -1,3 +1,4 @@
+import { ConfirmHost } from '../Confirm.tsx'
 import { ContextMenuHost } from '../ui/ContextMenu.tsx'
 import { afterAll, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test'
 import { act, fireEvent, render, screen } from '@testing-library/react'
@@ -119,7 +120,7 @@ describe('ChatView', () => {
         reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: 'child' }), items: source.slice(0, last ? 9 : 6), hasMore: false },
         screen: { working: false, width: 80 },
       })
-      const renderPane = (pane: string) => <ChatView key={pane} host="box" pane={pane} agent={agent} onTerminal={() => {}} onFork={go} />
+      const renderPane = (pane: string) => <><ChatView key={pane} host="box" pane={pane} agent={agent} onTerminal={() => {}} onFork={go} /><ConfirmHost /></>
       const view = render(renderPane('%1'))
       try {
         load(source, chatInfo({ sessionId: 'current', agent }))
@@ -143,7 +144,17 @@ describe('ChatView', () => {
           expect(button.nextElementSibling?.getAttribute('aria-label')).toBe('Copy')
         }
         fireEvent.click(button)
-        expect(screen.getByText('Forking conversation…')).toBeTruthy()
+        expect(screen.getByText(input ? 'Fork before this message?' : 'Fork after this reply?')).toBeTruthy()
+        expect(fork).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+        await flush()
+        expect(fork).not.toHaveBeenCalled()
+        expect(go).not.toHaveBeenCalled()
+        expect(useStore.getState().chats['box:%1'].clearing).toBeUndefined()
+        fireEvent.click(button)
+        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
+        await flush()
+        expect(fork).toHaveBeenCalledTimes(1)
         await flush()
         expect(fork).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: point.uuid, ts: point.ts, ...(!input && { afterReply: true }) })
         expect(go).toHaveBeenCalledWith(target)
@@ -167,7 +178,7 @@ describe('ChatView', () => {
         reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: 'child' }), items: [], hasMore: false },
         screen: { working: false, width: 80 },
       })
-      const renderPane = (pane: string) => <><ChatView key={pane} host="box" pane={pane} agent={agent} onTerminal={() => {}} onFork={go} /><ContextMenuHost /></>
+      const renderPane = (pane: string) => <><ChatView key={pane} host="box" pane={pane} agent={agent} onTerminal={() => {}} onFork={go} /><ContextMenuHost /><ConfirmHost /></>
       const view = render(renderPane('%1'))
       try {
         load([prompt], chatInfo({ sessionId: 'current', agent }))
@@ -176,6 +187,9 @@ describe('ChatView', () => {
         expect(check).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: prompt.uuid, ts: prompt.ts })
         await flush()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Fork' }))
+        await flush()
+        expect(fork).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
         await flush()
         expect(fork).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: prompt.uuid, ts: prompt.ts })
         expect(refresh).toHaveBeenCalledWith('box', target, { agent, allowPrompt: true, session: 'child' })
@@ -239,7 +253,7 @@ describe('ChatView', () => {
       Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
       Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
       useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'claude', { agent: { kind: 'claude', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
-      render(<><ChatView host="box" pane="%1" agent="claude" onTerminal={() => {}} onFork={go} /><ContextMenuHost /></>)
+      render(<><ChatView host="box" pane="%1" agent="claude" onTerminal={() => {}} onFork={go} /><ContextMenuHost /><ConfirmHost /></>)
       load([prompt])
       const click = async (name: string) => {
         fireEvent.contextMenu(screen.getByText('Show more').parentElement!)
@@ -250,6 +264,9 @@ describe('ChatView', () => {
       await click('Copy')
       expect(writeText).toHaveBeenCalledWith(text)
       await click('Fork')
+      fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
+      await flush()
+      expect(fork).toHaveBeenCalledTimes(1)
       expect(go).not.toHaveBeenCalled()
       expect(useStore.getState().chats['box:%1'].clearing).toBeUndefined()
       expect(useStore.getState().chats['box:%1'].items).toEqual([prompt])
@@ -263,109 +280,47 @@ describe('ChatView', () => {
     }
   })
 
-  test('narrow touch bubbles keep long-press selection and only double taps open actions and buzz once', async () => {
-    const width = Object.getOwnPropertyDescriptor(window, 'innerWidth')
-    const original = Object.getOwnPropertyDescriptor(navigator, 'vibrate')
-    const vibrate = mock(() => true)
-    const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: false, reason: 'First input only' })
-    jest.useFakeTimers()
+  for (const width of [360, 1024]) test(`at ${width}px touch selection stays native and only right click opens actions`, async () => {
+    const original = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: true })
+    const fork = spyOn(api, 'forkBefore').mockRejectedValue(new Error('Unexpected fork'))
     try {
-      Object.defineProperty(window, 'innerWidth', { value: 360, configurable: true })
-      Object.defineProperty(navigator, 'vibrate', { value: vibrate, configurable: true })
-      useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'codex', { agent: { kind: 'codex', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
-      render(<><ChatView host="box" pane="%1" agent="codex" onTerminal={() => {}} onFork={() => {}} /><ContextMenuHost /></>)
-      load([item.user('San Diego gardens')], chatInfo({ agent: 'codex', sessionId: 'current' }))
-      const bubble = screen.getByText('San Diego gardens')
-      const point = (x: number, y: number) => ({ pointerType: 'touch', isPrimary: true, clientX: x, clientY: y })
-      const tap = (x: number, y: number) => {
-        fireEvent.pointerDown(bubble, point(x, y))
-        fireEvent.pointerUp(bubble, point(x, y))
-      }
-      const actions = () => screen.queryByRole('toolbar', { name: 'Message actions' })
-      fireEvent.pointerDown(bubble, point(20, 60))
-      act(() => jest.advanceTimersByTime(550))
-      expect(fireEvent.contextMenu(bubble)).toBe(true)
-      fireEvent.pointerUp(bubble, point(20, 60))
-      expect(actions()).toBeNull()
-      tap(20, 60)
-      act(() => jest.advanceTimersByTime(500))
-      tap(20, 60)
-      tap(200, 120)
-      fireEvent.pointerDown(bubble, point(200, 120))
-      fireEvent.pointerMove(bubble, point(200, 180))
-      fireEvent.pointerUp(bubble, point(200, 120))
-      tap(351, 18)
-      expect(actions()).toBeNull()
-      expect(check).not.toHaveBeenCalled()
-      expect(vibrate).not.toHaveBeenCalled()
-      tap(350, 20)
-      fireEvent.doubleClick(bubble)
-      await flush()
-      expect(vibrate).toHaveBeenCalledTimes(1)
-      expect(check).toHaveBeenCalledTimes(1)
-      const tools = actions()!
-      expect(parseFloat(tools.style.left) + parseFloat(tools.style.width)).toBeLessThanOrEqual(352)
-      expect(parseFloat(tools.style.top)).toBeGreaterThan(20)
-      expect(Array.from(tools.querySelectorAll('button')).map((v) => [v.textContent, v.disabled])).toEqual([['Copy', false], ['Cannot fork', true]])
-      fireEvent.scroll(document)
-      expect(actions()).toBeNull()
-      tap(10, 300)
-      tap(10, 300)
-      await flush()
-      expect(parseFloat(actions()!.style.left)).toBe(8)
-      expect(parseFloat(actions()!.style.top)).toBeLessThan(300)
-      fireEvent.pointerDown(document.body, { pointerType: 'touch' })
-      expect(actions()).toBeNull()
-    } finally {
-      check.mockRestore()
-      if (width) Object.defineProperty(window, 'innerWidth', width)
-      else Reflect.deleteProperty(window, 'innerWidth')
-      if (original) Object.defineProperty(navigator, 'vibrate', original)
-      else Reflect.deleteProperty(navigator, 'vibrate')
-      fireEvent.pointerDown(document.body, { pointerType: 'mouse' })
-      jest.useRealTimers()
-    }
-  })
-
-  test('wide touch long-press keeps native selection and adds whole-message actions, scrolling cancels the press', async () => {
-    const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: false, reason: 'First input only' })
-    jest.useFakeTimers()
-    try {
+      Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
       useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'claude', { agent: { kind: 'claude', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
-      render(<><ChatView host="box" pane="%1" agent="claude" onTerminal={() => {}} onFork={() => {}} /><ContextMenuHost /></>)
-      load([item.user('San Diego sunset')])
-      const bubble = screen.getByText('San Diego sunset')
-      const down = () => fireEvent.pointerDown(bubble, { pointerType: 'touch', isPrimary: true, clientX: 40, clientY: 20 })
-      down()
-      fireEvent.pointerMove(bubble, { pointerType: 'touch', clientX: 40, clientY: 70 })
-      act(() => jest.advanceTimersByTime(550))
-      expect(screen.queryByRole('toolbar', { name: 'Message actions' })).toBeNull()
-      expect(check).not.toHaveBeenCalled()
-      down()
+      render(<><ChatView host="box" pane="%1" agent="claude" onTerminal={() => {}} onFork={() => {}} /><ContextMenuHost /><ConfirmHost /></>)
+      load([item.user('San Diego gardens')])
+      const bubble = screen.getByText('San Diego gardens')
+      for (let i = 0; i < 2; i++) {
+        fireEvent.pointerDown(bubble, { pointerType: 'touch', isPrimary: true })
+        fireEvent.pointerUp(bubble, { pointerType: 'touch' })
+      }
+      fireEvent.doubleClick(bubble)
       const range = document.createRange()
       range.setStart(bubble.firstChild!, 0)
       range.setEnd(bubble.firstChild!, 3)
-      // A clipboard fallback in an earlier test can leave a detached range.
-      const selection = window.getSelection()!
-      selection.removeAllRanges()
-      selection.addRange(range)
-      expect(selection.toString()).toBe('San')
-      act(() => jest.advanceTimersByTime(550))
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
       expect(fireEvent.contextMenu(bubble)).toBe(true)
       expect(window.getSelection()!.toString()).toBe('San')
-      const tools = screen.getByRole('toolbar', { name: 'Message actions' })
-      await flush()
-      expect(check).toHaveBeenCalledTimes(1)
-      expect(Array.from(tools.querySelectorAll('button')).map((v) => [v.textContent, v.disabled])).toEqual([['Copy', false], ['Cannot fork', true]])
-      expect(window.getSelection()!.toString()).toBe('San')
+      expect(screen.queryByRole('toolbar', { name: 'Message actions' })).toBeNull()
       expect(screen.queryByRole('menu')).toBeNull()
-      fireEvent.pointerDown(document.body, { pointerType: 'touch' })
-      expect(tools.isConnected).toBe(false)
+      expect(check).not.toHaveBeenCalled()
+      fireEvent.pointerDown(bubble, { pointerType: 'mouse', button: 2 })
+      fireEvent.contextMenu(bubble, { button: 2 })
+      await flush()
+      expect(screen.getByRole('menuitem', { name: 'Copy' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Fork' }))
+      await flush()
+      expect(screen.getByText('Fork before this message?')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      await flush()
+      expect(fork).not.toHaveBeenCalled()
     } finally {
       check.mockRestore()
+      fork.mockRestore()
       window.getSelection()!.removeAllRanges()
-      fireEvent.pointerDown(document.body, { pointerType: 'mouse' })
-      jest.useRealTimers()
+      if (original) Object.defineProperty(window, 'innerWidth', original)
+      else Reflect.deleteProperty(window, 'innerWidth')
     }
   })
 
