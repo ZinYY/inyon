@@ -87,7 +87,14 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         });
         let mapped_child = fast && options.fresh_fork && options.session.is_some() &&
             registry().pane_agent(host, pane).is_some_and(|a| Some(a.kind)==options.agent && a.session_id==options.session);
-        if !confirmed && !identified && !mapped_child {
+        // After one full inventory a read-only reconnect can sample this
+        // same process directly. In particular, each additional full PSmux
+        // inventory can cost six seconds on a remote node.
+        let reading_same = options.read_only && stable > 0 && previous.as_ref().is_some_and(|(kind, pid, id)| {
+            id.is_some() && registry().pane_agent(host,pane).is_some_and(|a|
+                a.kind == *kind && a.pid == *pid && a.session_id.as_ref() == id.as_ref())
+        });
+        if !confirmed && !identified && !mapped_child && !reading_same {
             if fast {
                 // A whole-host poll may have a slow tail even after this
                 // pane has been published. Wait only for our own identity.
@@ -149,6 +156,7 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
             // discovery by the exact child ID, then a fresh terminal capture.
             // Recheck PID + ID after the reader has caught up below.
             let verified_child = fast && options.fresh_fork && options.session.is_some()
+                && options.agent != Some(AgentKind::Antigravity)
                 && agent.is_some_and(|a| a.session_id == options.session
                     && a.transcript_path.as_deref().is_some_and(|path| !path.is_empty()))
                 && screen.input_visible == Some(true) && screen.prompt.is_none() && screen.dialog.is_none();
@@ -169,7 +177,7 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
                     let until = now_ms() + 900;
                     while now_ms() < until && !fresh.following() { sleep(30).await; }
                 }
-                if fast && !registry().pane_agent(host,pane).is_some_and(|a|
+                if (fast || reading_same) && !registry().pane_agent(host,pane).is_some_and(|a|
                     Some((a.kind,a.pid,a.session_id)) == identity) {
                     stable = 0;
                     previous = None;

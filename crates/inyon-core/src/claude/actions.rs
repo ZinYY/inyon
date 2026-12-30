@@ -510,11 +510,25 @@ async fn send_message_to_pane_id(host_id: &str, pane_id: &str, text: &str, from_
     if kind == AgentKind::Claude && re!(r"^/(model|effort)(\s|$)").is_match(text.jtrim()) {
         keep_claude_defaults(&host, KeepOptions::default()).await;
     }
-    let screen = if kind == AgentKind::Claude {
+    let mut screen = if kind == AgentKind::Claude {
         let lines = close_claude_details(&host, pane_id).await?;
         let width = registry().find_pane(host_id, pane_id).and_then(|p| width_of(&p.pane));
         crate::hosts::registry::parse_host_screen(host_id, &lines, width, kind)
     } else { current_screen(host_id, pane_id).await? };
+    if kind == AgentKind::Antigravity && screen.input_visible != Some(true) {
+        // Resuming agy can temporarily erase the composer while its banner
+        // redraws. Only repeat the read, never the paste or Enter.
+        let until = now_ms() + 2500;
+        while screen.input_visible != Some(true) && screen.prompt.is_none() && screen.dialog.is_none()
+            && !screen.working && now_ms() < until {
+            sleep(150).await;
+            screen = current_screen(host_id, pane_id).await?;
+        }
+        if !registry().pane_agent(host_id, pane_id).is_some_and(|a|
+            a.kind == kind && a.pid == agent.pid && a.session_id == agent.session_id) {
+            return Err(http(409, "Antigravity changed conversations. Review the active chat before sending."));
+        }
+    }
     if screen.prompt.is_some() {
         return Err(http(409, "The agent is waiting for an answer to a question first"));
     }
