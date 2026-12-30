@@ -287,7 +287,17 @@ def agy(data, point):
         return None
     source = data["sessionId"]
     db, at, records, current, reply = point
-    with client([data["binary"], "acp", "--stdio"], data["dir"]) as rpc:
+    # Avoid waiting for the short-lived ACP helper to flush telemetry on
+    # shutdown. Probe support before opening anything; never retry session/fork.
+    args = [data["binary"], "acp"]
+    try:
+        help_text = subprocess.run(args + ["--help"], cwd=data["dir"], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2).stdout
+        if b"--disable-telemetry " in help_text:
+            args.append("--disable-telemetry")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    with client(args + ["--stdio"], data["dir"]) as rpc:
         init = rpc("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
         require("fork" in init["agentCapabilities"].get("sessionCapabilities", {}), "Update Antigravity to support native forks.")
         result = rpc("session/fork", {"sessionId": source, "cwd": data["dir"], "mcpServers": [],

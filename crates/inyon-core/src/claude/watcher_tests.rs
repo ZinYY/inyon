@@ -202,6 +202,31 @@ fn agy_appended_rewind_removes_old_tail_atomically_and_survives_reopen() {
 }
 
 #[test]
+fn agy_empty_rewind_does_not_redisplay_the_old_prefix_after_reload() {
+    run(|| async {
+        let (w, fake, _phone) = agy_test_reader("agy-first-rewind");
+        wait(20).await;
+        let stream = agy_test_stream(&fake);
+        agy_test_line(&stream, 0, "San Diego parks");
+        agy_test_ready(&stream, 50);
+        assert_eq!(w.items().len(), 1);
+        w.remember_empty_agy(7, "trip", "2026-12-21T12:00:00Z");
+        watchers().reload("agy-first-rewind", "%9").unwrap();
+        wait(20).await;
+        let fresh = watchers().get("agy-first-rewind", "%9");
+        let next = agy_test_stream(&fake);
+        next.line(r#"{"inyon_agy":"reset"}"#);
+        agy_test_line(&next, 0, "San Diego parks");
+        agy_test_ready(&next, 50);
+        assert!(fresh.items().is_empty());
+        next.line(r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-21T12:01:00Z","content":"San Diego beaches"}"#);
+        agy_test_ready(&next, 100);
+        assert_eq!(fresh.items().len(), 1);
+        watchers().stop("agy-first-rewind:%9");
+    });
+}
+
+#[test]
 fn agy_database_only_rewind_updates_chat_and_reopened_cache_without_log_input() {
     run(|| async {
         let (w, fake, phone) = agy_test_reader("agy-native-rewind");

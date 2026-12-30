@@ -45,8 +45,25 @@ def launch_child(request):
     except Exception:
         tmux('delete-buffer', '-b', buffer)
         raise
-    time.sleep(.12)
+    time.sleep(.06)
     tmux('send-keys', '-t', pane, 'Enter')
+    # This only times the first inventory. Never trust the screen as proof
+    # of identity: the Hub still checks the native ID, PID and live reader.
+    kind, child = request.get('kind'), request.get('child')
+    if kind == 'codex' and child:
+        until = time.monotonic() + 1.25
+        for delay in (.12, .12, .16, .20, .25, .30):
+            if time.monotonic() >= until:
+                break
+            time.sleep(delay)
+            try:
+                lines = tmux('capture-pane', '-p', '-t', pane).splitlines()
+            except (OSError, subprocess.SubprocessError, UnicodeError):
+                break  # Already launched. Let normal discovery decide.
+            if any(line.strip().startswith((child + ' · ', 'Error:')) for line in lines[-8:]):
+                break
+    else:
+        time.sleep(.12)
     return pane
 
 

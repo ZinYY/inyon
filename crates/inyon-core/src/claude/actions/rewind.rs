@@ -96,7 +96,7 @@ impl Picker<'_> {
         let cmd = if on_psmux(self.id) {
             format!("{command} && sleep 0.12 && echo {} && tmux capture-pane -p -e -t {p}", shq(&format!("@@CAP {}",self.pane)))
         } else {
-            format!("{command} && sleep 0.09 && tmux display-message -p -t {p} '@@CAP #{{pane_id}} cursor=#{{cursor_x}}' \\; capture-pane -p -e -t {p}")
+            format!("{command} && sleep 0.055 && tmux display-message -p -t {p} '@@CAP #{{pane_id}} cursor=#{{cursor_x}}' \\; capture-pane -p -e -t {p}")
         };
         let r = self.host.run(&cmd).await?;
         if r.code != 0 { return Err(http(409, "The terminal did not confirm the rewind selection.")); }
@@ -107,8 +107,8 @@ impl Picker<'_> {
         if first != previous && picked(self.point.agent, &first).is_some_and(|s| label_matches(&s,expected)) {
             return Ok(first);
         }
-        for _ in 0..16 {
-            sleep(90).await;
+        for poll in 0..18 {
+            if poll > 0 || !first.is_empty() { sleep(if poll < 4 { 55 } else { 90 }).await; }
             let lines = self.capture().await?;
             if lines != previous && picked(self.point.agent, &lines).is_some_and(|label| label_matches(&label, expected)) {
                 return Ok(lines);
@@ -118,12 +118,14 @@ impl Picker<'_> {
     }
 
     async fn claude_confirm(&self, prompt: &str) -> HubResult<()> {
-        let first = self.move_and_capture("Enter").await?;
-        if claude_choice(&first, prompt) == Some(0) { return Ok(()); }
+        let mut frame = self.move_and_capture("Enter").await?;
         let mut moved = false;
-        for _ in 0..24 {
-            sleep(100).await;
-            match claude_choice(&self.capture().await?, prompt) {
+        for poll in 0..25 {
+            if poll > 0 || frame.is_empty() {
+                if poll > 0 { sleep(if poll <= 3 { 60 } else { 100 }).await; }
+                frame = self.capture().await?;
+            }
+            match claude_choice(&frame, prompt) {
                 Some(0) => return Ok(()),
                 Some(n) if !moved && n.abs() <= 4 => {
                     self.keys(&vec![if n > 0 { "Down" } else { "Up" }; n.unsigned_abs() as usize]).await?;
@@ -212,10 +214,14 @@ impl Picker<'_> {
             return Err(error);
         }
         self.keys(&["Enter"]).await?;
-        for _ in 0..32 {
-            sleep(150).await;
+        for poll in 0..34 {
+            sleep(match poll { 0 => 65, 1 => 90, _ => 150 }).await;
             let screen = current_screen(self.id, self.pane).await?;
             if ready(&screen) && input_shown(&screen, target, true) {
+                self.verify()?;
+                if p.agent == AgentKind::Antigravity && p.message == "s0" {
+                    watcher.remember_empty_agy(self.pid, &p.session_id, &p.ts);
+                }
                 if let Some((path, process, offset)) = branch {
                     // Claude's log may retain the old tail until the next send.
                     // The verified UUID disambiguates even identical prompt text.

@@ -103,13 +103,17 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
             if fast {
                 // A whole-host poll may have a slow tail even after this
                 // pane has been published. Wait only for our own identity.
+                let target = registry().refresh_generation(host);
                 registry().refresh(host, 0);
                 let until = now_ms() + 1500;
                 while now_ms() < until {
                     if registry().pane_agent(host, pane).is_some_and(|a| {
                         Some(a.kind) == options.agent && options.session.as_ref().is_none_or(|id| a.session_id.as_ref() == Some(id))
                     }) { break; }
-                    sleep(40).await;
+                    // The CLI can start after the process list was sampled.
+                    // An already finished scan cannot publish another result.
+                    if target.is_some_and(|n| registry().reached_generation(host, n)) { break; }
+                    sleep(30).await;
                 }
             } else { registry().refresh_one(host, 6000).await; }
         }
@@ -153,7 +157,8 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
             }
             stable = 0;
             previous = None;
-            sleep(80).await;
+            // Do not hammer a fast machine while the CLI is still starting.
+            sleep(350u64.saturating_sub(now_ms().saturating_sub(cycle)).max(40)).await;
             continue;
         }
         let w = watchers().get(host, pane);

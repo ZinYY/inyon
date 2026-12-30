@@ -1044,19 +1044,28 @@ impl Registry {
         }
     }
 
+    /// The next inventory started after a mutation, excluding any earlier
+    /// poll already in flight. The caller can finish early on an exact match.
+    pub(crate) fn refresh_generation(&self, id: &str) -> Option<u64> {
+        let rt = self.get(id)?;
+        let r = rt.borrow();
+        Some(r.completed_polls + if r.polling { 2 } else { 1 })
+    }
+
+    pub(crate) fn reached_generation(&self, id: &str, target: u64) -> bool {
+        self.get(id).is_none_or(|rt| {
+            let r = rt.borrow();
+            r.stopped || r.completed_polls >= target
+        })
+    }
+
     /// Refresh a single machine before rebuilding one of its chat readers.
     pub async fn refresh_one(&self, id: &str, ms: u64) {
-        let Some(rt) = self.get(id) else { return };
-        // A poll already in flight may predate the action. Wait for the next
-        // one too, but not for unrelated hooks to stop requesting more polls.
-        let target = {
-            let r = rt.borrow();
-            r.completed_polls + if r.polling { 2 } else { 1 }
-        };
+        let Some(target) = self.refresh_generation(id) else { return };
         self.refresh(id, 0);
         let until = now_ms() + ms;
         sleep(50).await;
-        while now_ms() < until && { let r = rt.borrow(); !r.stopped && r.completed_polls < target } {
+        while now_ms() < until && !self.reached_generation(id, target) {
             sleep(100).await;
         }
     }

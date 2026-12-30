@@ -421,6 +421,18 @@ describe('ChatView', () => {
       await flush()
       expect(disabled(/Cannot fork/).disabled).toBe(true)
       expect(screen.getByText(/Reopen to retry/)).toBeTruthy()
+      fireEvent.keyDown(window, { key: 'Escape' })
+      check.mockResolvedValueOnce({ canFork: true, canRewind: true })
+        .mockResolvedValueOnce({ canFork: false, canRewind: false })
+      const more = screen.getAllByRole('button', { name: 'More message actions' })[0]
+      fireEvent.click(more)
+      await flush()
+      for (const label of [/^Edit$/, /^Fork$/, /^Rewind$/]) expect(disabled(label).disabled).toBe(false)
+      fireEvent.click(more)
+      await flush()
+      for (const label of [/Cannot edit/, /Cannot fork/, /Cannot rewind/]) expect(disabled(label).disabled).toBe(true)
+      expect(check).toHaveBeenCalledTimes(5)
+      expect(run).not.toHaveBeenCalled()
       expect(useStore.getState().chats['box:%1'].clearing).toBeUndefined()
     } finally { check.mockRestore(); run.mockRestore() }
   })

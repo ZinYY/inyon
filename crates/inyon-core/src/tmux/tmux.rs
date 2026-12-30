@@ -892,10 +892,17 @@ inyon_roots=$(printf '%s\n' "$inyon_panes" | awk -F '\037' 'index($0, "\037") ==
   }'
 echo "@@CWD"
 # no /proc on macOS: lsof knows the working directory there
-for p in $(pgrep -f 'claude|codex|opencode|gemini|command-?code|agy' 2>/dev/null); do
-  c=$(readlink /proc/$p/cwd 2>/dev/null) || c=$(lsof -nP -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
-  echo "$p $c"
-done
+agent_pids=$(pgrep -f 'claude|codex|opencode|gemini|command-?code|agy' 2>/dev/null)
+if [ -d /proc/self/fd ]; then
+  for p in $agent_pids; do
+    c=$(readlink /proc/$p/cwd 2>/dev/null) && echo "$p $c"
+  done
+elif [ -n "$agent_pids" ]; then
+  # One kernel snapshot for all agent directories. Preserve spaces in paths.
+  lsof -nP -a -p "$(printf '%s' "$agent_pids" | tr '\n' ',')" -d cwd -Fn 2>/dev/null | awk '
+    /^p[0-9]+$/ { pid=substr($0,2) }
+    /^n\// && pid { print pid, substr($0,2); pid="" }'
+fi
 echo "@@PSJOBS"
 # Job-control evidence is additive: unsupported ps implementations keep the
 # existing probe format. Send only pane trees, not a second full process list.
@@ -919,12 +926,20 @@ if [ "${INYON_CODEX_THREADS+x}" = x ]; then
 else
   codex_pids=$(pgrep -f codex 2>/dev/null)
   if [ -d /proc/self/fd ]; then
-    for p in $codex_pids; do
-      for fd in /proc/$p/fd/*; do
-        l=$(readlink "$fd" 2>/dev/null)
-        case "$l" in */thread-writer-locks/*.lock) echo "$p $(basename "$l" .lock)";; esac
+    # GNU readlink handles all descriptors in one process per PID.
+    if [ "$(readlink /proc/self/exe /proc/self/exe 2>/dev/null | awk 'END {print NR}')" = 2 ]; then
+      for p in $codex_pids; do
+        readlink /proc/$p/fd/* 2>/dev/null | awk -v pid="$p" '
+          /\/thread-writer-locks\/[0-9a-f-]+\.lock$/ { sub(/^.*\//,""); sub(/\.lock$/,""); print pid, $0 }'
       done
-    done
+    else
+      for p in $codex_pids; do
+        for fd in /proc/$p/fd/*; do
+          l=$(readlink "$fd" 2>/dev/null)
+          case "$l" in */thread-writer-locks/*.lock) echo "$p $(basename "$l" .lock)";; esac
+        done
+      done
+    fi
   elif [ -n "$codex_pids" ]; then
     # Only local file names matter. DNS/service lookups can stall the whole probe.
     lsof -nP -a -p "$(printf '%s' "$codex_pids" | tr '\n' ',')" -Fn 2>/dev/null | awk '
@@ -935,14 +950,22 @@ fi
 echo "@@AGY"
 # each Antigravity CLI holds ~/.gemini/antigravity-cli/presence/<conversation>.lock open; the newest fd wins
 agy_ids=""
-for p in $(pgrep -x agy 2>/dev/null); do
-  if [ -d /proc/$p/fd ]; then
+agy_pids=$(pgrep -x agy 2>/dev/null)
+if [ -d /proc/self/fd ]; then
+  for p in $agy_pids; do
     l=$(for fd in /proc/$p/fd/*; do l=$(readlink "$fd" 2>/dev/null); case "$l" in (*/antigravity-cli/presence/*.lock) echo "${fd##*/} $p $l";; esac; done | sort -n | tail -n 1)
-  else
-    l=$(lsof -nP -p $p 2>/dev/null | awk -v p=$p '/antigravity-cli\/presence\/.*\.lock/ {print 0, p, $NF}' | tail -n 1)
+    [ -n "$l" ] && echo "$l" && agy_ids="$agy_ids $(basename "${l##* }" .lock)"
+  done
+elif [ -n "$agy_pids" ]; then
+  locks=$(lsof -nP -a -p "$(printf '%s' "$agy_pids" | tr '\n' ',')" -Fn 2>/dev/null | awk '
+    /^p[0-9]+$/ { pid=substr($0,2) }
+    /^n.*\/antigravity-cli\/presence\/[0-9a-f-]+\.lock$/ && pid { lock[pid]=substr($0,2) }
+    END { for (pid in lock) print 0, pid, lock[pid] }')
+  if [ -n "$locks" ]; then
+    printf '%s\n' "$locks"
+    agy_ids=$(printf '%s\n' "$locks" | sed 's|.*/||;s/\.lock$//' | tr '\n' ' ')
   fi
-  [ -n "$l" ] && echo "$l" && agy_ids="$agy_ids $(basename "${l##* }" .lock)"
-done
+fi
 echo "@@AGYFULL"
 # Prefer complete records, discovered with the existing probe (no extra SSH call).
 # Re-check on every probe so a new full transcript replaces an older clipped log.

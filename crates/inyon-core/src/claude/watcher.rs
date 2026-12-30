@@ -566,6 +566,38 @@ impl ChatWatcher {
         None
     }
 
+    pub(super) fn remember_empty_agy(&self, pid: u32, session: &str, stamp: &str) {
+        let Some(agent) = registry().pane_agent(&self.host_id, &self.pane_id) else { return };
+        let marker = EmptyAgy { pid, started: agent.started_at, session: session.to_owned(), stamp: stamp.to_owned() };
+        if !marker.matches(&agent) { return; }
+        watchers().with(|ws| {
+            let mut empty = ws.agy_empty.borrow_mut();
+            empty.shift_remove(&self.key);
+            empty.insert(self.key.clone(), marker);
+            while empty.len() > 256 { empty.shift_remove_index(0); }
+        });
+    }
+
+    fn agy_items(&self, doc: &AntigravityDoc, meta: &mut TranscriptMeta) -> Vec<ChatItem> {
+        let mut items = doc.items(meta);
+        let Some(agent) = registry().pane_agent(&self.host_id, &self.pane_id) else { return items };
+        watchers().with(|ws| {
+            let mut empty = ws.agy_empty.borrow_mut();
+            let Some(marker) = empty.get(&self.key) else { return };
+            if !marker.matches(&agent) {
+                empty.shift_remove(&self.key);
+            } else if let Some(ChatItem::User { uuid, ts, .. }) = items.first() {
+                if uuid == "s0" && ts == &marker.stamp {
+                    items.clear();
+                    *meta = new_meta();
+                } else {
+                    empty.shift_remove(&self.key);
+                }
+            }
+        });
+        items
+    }
+
     pub(super) fn rewind_branch(&self) -> Option<(String, String, u64)> {
         let st = self.st.borrow();
         Some((st.transcript.clone()?, st.proc.clone()?, st.reader.as_ref()?.offset))
@@ -1341,7 +1373,7 @@ impl ChatWatcher {
     async fn load_older_now(&self) {
         let agy = self.st.borrow().agy.clone();
         if let Some(agy) = agy {
-            let all = agy.doc.borrow().items(&mut new_meta());
+            let all = self.agy_items(&agy.doc.borrow(), &mut new_meta());
             let mut st = self.st.borrow_mut();
             let before = st.items.first().map_or(0, ChatItem::seq);
             let end = all.partition_point(|it| it.seq() < before);
@@ -1822,7 +1854,7 @@ impl ChatWatcher {
                     w.st.borrow_mut().retries = 0;
                     if needs_snapshot {
                         let mut meta = new_meta();
-                        let items = doc.borrow().items(&mut meta);
+                        let items = w.agy_items(&doc.borrow(), &mut meta);
                         let empty = items.is_empty();
                         {
                             let mut st = w.st.borrow_mut();
@@ -3512,6 +3544,24 @@ fn merged_agents(m: &TranscriptMeta, live: &CodexLiveState) -> Vec<SubagentInfo>
 pub struct Watchers {
     map: RefCell<IndexMap<String, Rc<ChatWatcher>>>,
     parked: RefCell<IndexMap<String, Parked>>,
+    // AGY may keep the old SQLite conversation on a rewind to step zero
+    // until the next submission creates a different conversation.
+    agy_empty: RefCell<IndexMap<String, EmptyAgy>>,
+}
+
+struct EmptyAgy {
+    pid: u32,
+    started: Option<u64>,
+    session: String,
+    stamp: String,
+}
+
+impl EmptyAgy {
+    fn matches(&self, agent: &AgentPaneInfo) -> bool {
+        agent.kind == AgentKind::Antigravity && self.pid == agent.pid
+            && agent.session_id.as_ref() == Some(&self.session)
+            && self.started.zip(agent.started_at).is_none_or(|(a,b)| a.abs_diff(b) <= 2000)
+    }
 }
 
 /// This thread's watchers.

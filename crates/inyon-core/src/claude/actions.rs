@@ -2908,7 +2908,7 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     let target = if posix || psmux {
         // No remote installation. Keep launch text on stdin and perform the
         // prompt check and paste on the machine that owns the new tmux pane.
-        let payload = json!({"name":name, "psmux":psmux, "cwd":tmux_literal(&cwd, psmux), "line":line, "source":pane_id});
+        let payload = json!({"name":name, "psmux":psmux, "cwd":tmux_literal(&cwd, psmux), "line":line, "source":pane_id, "kind":kind, "child":child});
         let command = format!(r#"{PATHS}; for p in python3 python; do if "$p" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then exec "$p" -c {}; fi; done; exit 1"#, shq(include_str!("fork_launch.py")));
         let r = host.exec(&command, ExecOptions::input(payload.to_string().into_bytes()).with_timeout(16000)).await?;
         if r.code != 0 { return Err(http(409, r.stderr.jtrim())); }
@@ -2923,9 +2923,6 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
         shell_ready(&host, &target, 8000).await?;
         type_into(&host, &target, &line, true).await?;
     }
-    // A scan started immediately after Enter can see the shell before exec.
-    // Allow the CLI to start before the first inventory, avoiding an extra pass.
-    if posix { sleep(300).await; }
     Ok(json!({"pane":target, "sessionId":child}))
 }
 

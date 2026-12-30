@@ -106,7 +106,8 @@ function MessageActions({ item, desktop, close, showFork, edit }: {
 export const UserMessage = memo(function UserMessage({ row, showFork, buttonActions }: { row: Extract<Row, { type: 'user' }>; showFork?: boolean; buttonActions?: ForkButtonActions }) {
   const { item } = row
   const rewind = useContext(ChatRewind)
-  const [desktop, setDesktop] = useState<{ x: number; y: number }>()
+  const [desktop, setDesktop] = useState<{ x: number; y: number; request: number }>()
+  const menuRequest = useRef(0)
   const secondaryMouse = useRef(false)
   const [editor, setEditor] = useState<{ uuid: string; ts: string; value: string; sending?: boolean }>()
   const edit = () => setEditor({ uuid: item.uuid, ts: item.ts, value: item.text })
@@ -158,7 +159,7 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
           e.stopPropagation()
           if (!rightClick || e.button !== 2 || (e.nativeEvent as PointerEvent).pointerType === 'touch') return
           if (!e.defaultPrevented && !e.shiftKey) {
-            setDesktop({ x: e.clientX, y: e.clientY })
+            setDesktop({ x: e.clientX, y: e.clientY, request: ++menuRequest.current })
             e.preventDefault()
           }
         }}
@@ -175,7 +176,7 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
         <MessageText text={item.text} />
       </div>
       {desktop && (
-        <MessageActions key={JSON.stringify([item.uuid, item.ts])} item={item} edit={edit} showFork={showFork} desktop={desktop} close={() => setDesktop(undefined)} />
+        <MessageActions key={JSON.stringify([item.uuid, item.ts, desktop.request])} item={item} edit={edit} showFork={showFork} desktop={desktop} close={() => setDesktop(undefined)} />
       )}
       <div className="mt-1 flex min-h-6 max-w-full flex-wrap items-center justify-end gap-x-1 px-1 text-[12px] text-fg-3">
         {item.queued && <span className="mr-1">Sent while the agent was working ·</span>}
@@ -188,7 +189,7 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
             onClick={event => {
               event.stopPropagation()
               const rect = event.currentTarget.getBoundingClientRect()
-              setDesktop({ x: rect.left + rect.width / 2, y: rect.bottom })
+              setDesktop({ x: rect.left + rect.width / 2, y: rect.bottom, request: ++menuRequest.current })
             }}>
             <Ellipsis className="size-4" />
           </button>
