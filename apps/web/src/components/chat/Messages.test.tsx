@@ -94,11 +94,11 @@ test('a queued user message shows its full local date and time', () => {
   const [row] = buildRows([item.user('San Diego weather?', { queued: true, ts: new Date(2026, 11, 29, 23, 21).toISOString() })])
   if (row.type !== 'user') throw new Error('not a user row')
   render(<UserMessage row={row} />)
-  expect(screen.getByText('2026/12/29 23:21')).toBeTruthy()
+  expect(screen.getByText('2026/12/29 23:21').closest('.opacity-0')).toBeNull()
   expect(screen.getByText(/Sent while/)).toBeTruthy()
 })
 
-test('a completed agy turn uses the shared hover time and worked footer', () => {
+test('a completed agy turn always shows the shared time and worked footer', () => {
   const reply = { ...item.text('Enjoy the San Diego waterfront.'), ts: new Date(2026, 11, 29, 23, 22).toISOString() }
   const [open] = buildRows([reply])
   const [done] = buildRows([reply, item.end(1108000)])
@@ -107,8 +107,7 @@ test('a completed agy turn uses the shared hover time and worked footer', () => 
   expect(screen.queryByText(/worked/)).toBeNull()
   view.rerender(<AssistantTurn row={done} live={false} />)
   const footer = screen.getByText('· worked 18m 28s').parentElement!
-  expect(footer.className).toContain('group-hover:opacity-100')
-  expect(footer.className).toContain('group-focus-within:opacity-100')
+  expect(footer.closest('.opacity-0')).toBeNull()
   expect(footer.textContent).toContain('2026/12/29 23:22· worked 18m 28s')
 })
 

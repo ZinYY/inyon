@@ -107,7 +107,7 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
       {desktop && (
         <MessageActions key={JSON.stringify([item.uuid, item.ts])} item={item} desktop={desktop} close={() => setDesktop(undefined)} />
       )}
-      <div className="mt-1 flex min-h-6 max-w-full flex-wrap items-center justify-end gap-x-1 px-1 text-[12px] text-fg-3 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 max-sm:opacity-100">
+      <div className="mt-1 flex min-h-6 max-w-full flex-wrap items-center justify-end gap-x-1 px-1 text-[12px] text-fg-3">
         {item.queued && <span className="mr-1">Sent while the agent was working ·</span>}
         <div className="flex items-center gap-1 whitespace-nowrap">
           <span>{messageTime(item.ts)}</span>
@@ -400,7 +400,7 @@ export const AssistantTurn = memo(function AssistantTurn({ row, live, foldText, 
         </TurnSettled.Provider>
         {!row.open && text.includes('/pages/') && <PageCards text={text} />}
         {footer && (
-          <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-1 whitespace-nowrap text-[12px] text-fg-3 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 max-sm:opacity-100">
+          <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-1 whitespace-nowrap text-[12px] text-fg-3">
             {text && <CopyButton text={text} className="-ml-1.5" />}
             {text && showFork && row.reply && <ForkButton key={JSON.stringify([row.reply.uuid, row.reply.ts, row.open])} point={row.reply} actions={endsInText ? buttonActions : undefined} />}
             <span>{messageTime(row.ts)}</span>

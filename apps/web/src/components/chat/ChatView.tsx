@@ -361,16 +361,26 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
   const source = chat?.info?.sessionId
   const fork = useCallback(async (item: UserItem | ReplyPoint) => {
     if (!source || !agent || !onFork || !visible.current || isClearing(host, pane)) return
-    const after = 'draft' in item
-    const draft = after ? item.draft : item.text
+    const after = !('kind' in item)
     const confirmed = await confirmAction({
       title: after ? 'Fork after this reply?' : 'Fork before this message?',
       body: after
-        ? 'The new session will include this reply.' + (draft ? ' The next message will be an unsent draft.' : '')
+        ? 'The new session will include this reply. If there is a next message, it will be an unsent draft.'
         : 'The new session will start just before this message, with the message ready to edit.',
       yes: 'Fork',
     })
-    if (!confirmed || !visible.current || useStore.getState().chats[key]?.info?.sessionId !== source) return
+    if (!confirmed || !visible.current || isClearing(host, pane)) return
+    // Re-read at confirmation: another client can append, rewind or switch
+    // while the dialog is open. Match the saved identity, never the text.
+    const current = useStore.getState().chats[key]
+    if (current?.info?.sessionId !== source) return
+    const index = current.items.findIndex(i => i.kind === (after ? 'assistant' : 'user') && i.uuid === item.uuid && i.ts === item.ts)
+    if (index < 0) {
+      toast({ title: 'The selected message changed. Please select it again.', tone: 'error' })
+      return
+    }
+    const next = current.items.find((i, at): i is UserItem => at >= index && i.kind === 'user' && !i.shell)
+    const draft = next?.text ?? ''
     const options: RefreshOptions = { agent, allowPrompt: true }
     await changeConversation(host, pane, 'Forking conversation', async () => {
       const target = await api.forkBefore(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts,

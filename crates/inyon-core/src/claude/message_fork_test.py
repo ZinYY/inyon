@@ -145,6 +145,33 @@ class MessageForkTests(unittest.TestCase):
                              {'available': [True, False, False, False]})
             self.assertEqual(funcs['resolve'](data)[-1], 0)
 
+    def test_agy_never_forks_across_gaps_or_an_unfinished_response(self):
+        funcs = helpers('../agents/antigravity_timing.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'brain/trip/.system_generated/logs/transcript_full.jsonl'
+            path.parent.mkdir(parents=True)
+            rows = [dict(step_index=i, type=kind, created_at=f'2026-12-29T00:00:0{i}Z', status='DONE', content='San Diego')
+                    for i, kind in enumerate(('USER_INPUT', 'PLANNER_RESPONSE', 'USER_INPUT'))]
+            funcs['fork_prefix'] = lambda session: Path(tmp) / 'prefix'
+            funcs['native_snapshot'] = lambda *_: ({i: int(funcs['record_time'](r)) for i,r in enumerate(rows)}, None)
+            data = dict(kind='antigravity', transcript=str(path), sessionId='trip', ts=rows[2]['created_at'], message='s2')
+            def check(history, allowed):
+                path.write_text(''.join(json.dumps(r) + '\n' for r in history))
+                self.assertEqual(funcs['check'](data)['canFork'], allowed)
+                self.assertEqual(funcs['check'](dict(data, inputIndices=[0]))['available'], [allowed])
+                if allowed:
+                    self.assertEqual(funcs['resolve'](data)[-1], 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        funcs['resolve'](data)
+            check(rows, True)
+            check(rows[2:], False)
+            check([rows[0], rows[2]], False)
+            for change in (dict(status='RUNNING'), dict(content=' '), dict(tool_calls=[{'name':'local_time'}])):
+                check([rows[0], dict(rows[1], **change), rows[2]], False)
+            funcs['fork_prefix']('trip').write_text(''.join(json.dumps(r) + '\n' for r in rows[:2]))
+            check(rows[2:], True)
+
     def test_mixed_footers_share_one_read_and_match_user_menu(self):
         funcs = helpers('../agents/antigravity_timing.py')
         reads = []

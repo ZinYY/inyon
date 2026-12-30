@@ -1,4 +1,4 @@
-// bun e2e/layout.ts — opens the built app (dist/) in Chromium at phone widths, light and dark, fed
+// bun e2e/layout.ts — opens the built app (dist/) in Chromium at phone and desktop widths, light and dark, fed
 // made-up data, and fails when text drawn by the composer or a sent shell command leaves its box.
 // Run `bun run build` first. CHROME=/path/to/chrome uses a browser other than Playwright's own.
 import path from 'node:path'
@@ -42,9 +42,9 @@ const browser = await chromium.launch(process.env.CHROME ? { executablePath: pro
 const problems: string[] = []
 let checks = 0
 try {
-  for (const width of [320, 375, 390, 430])
+  for (const width of [320, 375, 390, 430, 1280])
     for (const scheme of ['light', 'dark'] as const) {
-      const ctx = await browser.newContext({ ...devices['iPhone 13'], viewport: { width, height: 760 }, colorScheme: scheme, reducedMotion: scheme === 'light' ? 'reduce' : 'no-preference' })
+      const ctx = await browser.newContext({ ...devices[width >= 640 ? 'Desktop Chrome' : 'iPhone 13'], viewport: { width, height: 760 }, colorScheme: scheme, reducedMotion: scheme === 'light' ? 'reduce' : 'no-preference' })
       await ctx.route(/\/api\//, (r) => r.fulfill({ json: {} }))
       await ctx.route('**/api/session', (r) => r.fulfill({ json: { authed: true } }))
       let mutations = 0
@@ -74,26 +74,35 @@ try {
       if (clipped || !await page.getByText('· worked 18m 28s').isVisible()) problems.push(`${width}px ${scheme}: timestamp or duration clipped`)
       const prompt = page.getByText('A San Diego sunset walk?')
       const toolbar = page.getByRole('toolbar', { name: 'Message actions' })
-      await prompt.tap()
+      const activate = (el: typeof prompt) => width >= 640 ? el.click({ timeout: 3500 }) : el.tap({ timeout: 3500 })
+      await page.mouse.move(0, 0)
+      const hidden = await times.evaluateAll(els => els.some(el => {
+        for (let parent = el.parentElement; parent && !parent.classList.contains('group'); parent = parent.parentElement) {
+          if (getComputedStyle(parent).opacity === '0') return true
+        }
+        return false
+      }))
+      if (hidden) problems.push(`${width}px ${scheme}: footer requires hover`)
+      await activate(prompt)
       if (await toolbar.isVisible()) problems.push(`${width}px ${scheme}: single tap opened actions`)
-      await prompt.tap()
+      await activate(prompt)
       if (await toolbar.isVisible() || await page.getByRole('menu').isVisible()) problems.push(`${width}px ${scheme}: double tap opened actions`)
       for (const label of ['Fork before this message', 'Fork after this reply']) {
-        await page.getByRole('button', { name: label, exact: true }).last().tap({ timeout: 3500 })
+        await activate(page.getByRole('button', { name: label, exact: true }).last())
         const dialog = page.getByRole('dialog')
         await dialog.getByText(label+'?', { exact: true }).waitFor({ timeout: 3000 })
         const bounds = await dialog.boundingBox()
         if (!bounds || bounds.x < -1 || bounds.x + bounds.width > width + 1 || bounds.y < -1 || bounds.y + bounds.height > 761) {
           problems.push(`${width}px ${scheme}: confirmation outside viewport`)
         }
-        await dialog.getByRole('button', { name: 'Cancel' }).tap()
+        await activate(dialog.getByRole('button', { name: 'Cancel' }))
         await dialog.waitFor({ state: 'hidden', timeout: 3000 })
       }
       await prompt.click({ button: 'right' })
       await page.getByRole('menuitem', { name: 'Fork' }).waitFor({ timeout: 3000 })
       await page.keyboard.press('Escape')
       if (mutations) problems.push(`${width}px ${scheme}: cancellation attempted a fork`)
-      checks += 5
+      checks += 6
       for (const [name, text] of Object.entries(typed)) {
         await box.fill(text)
         await page.waitForTimeout(100)
@@ -141,4 +150,4 @@ if (problems.length) {
   console.error(problems.join('\n'))
   process.exit(1)
 }
-console.log(`layout: ${checks} checks at 320–430px, light and dark, all inside their boxes`)
+console.log(`layout: ${checks} checks at 320–430px and 1280px, light and dark, all inside their boxes`)

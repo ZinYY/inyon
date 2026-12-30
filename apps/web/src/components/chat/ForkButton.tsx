@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { GitFork, Loader2 } from 'lucide-react'
+import { GitFork, Loader2, RefreshCw } from 'lucide-react'
 import type { AgentKind } from '@inyon/protocol'
 import type { UserItem } from '../../lib/chat.ts'
 import { api } from '../../lib/api.ts'
 
-export type ReplyPoint = { uuid: string; ts: string; draft: string }
+export type ReplyPoint = { uuid: string; ts: string }
 type MessagePoint = UserItem | ReplyPoint
-type Entry = { point: MessagePoint; show: (allowed: boolean) => void }
+type Entry = { point: MessagePoint; show: (allowed: boolean | null) => void }
 
 // One observer per conversation. Batch only nearby footers, including those
 // revealed by paging back. Don't send the reply body or draft to the server.
@@ -29,13 +29,13 @@ export function forkChecks(host: string, pane: string, agent: AgentKind, session
       const [first, ...rest] = batch
       const { available } = await api.checkForks(host, pane, {
         agent, sessionId, message: first.point.uuid, ts: first.point.ts,
-        afterReply: 'draft' in first.point,
+        afterReply: !('kind' in first.point),
         inputIndices: batch.flatMap(({ point }, index) => 'kind' in point ? [index] : []),
         also: rest.map(({ point }) => [point.uuid, point.ts]),
       })
-      batch.forEach((entry, i) => entry.show(available[i] === true))
+      batch.forEach((entry, i) => entry.show(typeof available?.[i] === 'boolean' ? available[i] : null))
     } catch {
-      for (const entry of batch) entry.show(false)
+      for (const entry of batch) entry.show(null)
     } finally {
       busy = false
       schedule()
@@ -78,25 +78,46 @@ export type ForkButtonActions = {
 
 export function ForkButton({ point, actions }: { point: MessagePoint; actions?: ForkButtonActions }) {
   const ref = useRef<HTMLButtonElement>(null)
-  const [check, setCheck] = useState<{ owner: ForkButtonActions; allowed: boolean }>()
+  const [check, setCheck] = useState<{ owner: ForkButtonActions; allowed: boolean | null }>()
   const allowed = actions && check?.owner === actions ? check.allowed : undefined
   useEffect(() => {
-    if (!actions || !ref.current || allowed !== undefined) return
+    if (!actions) {
+      setCheck(undefined)
+      return
+    }
+    const button = ref.current
+    if (!button || allowed !== undefined) return
     let active = true
-    const stop = actions.observe(ref.current, point, (value) => {
-      if (active) setCheck({ owner: actions, allowed: value })
-    })
-    return () => { active = false; stop() }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let stop: (() => void) | undefined
+    const delays = [600, 2000]
+    const watch = () => {
+      stop = actions.observe(button, point, value => {
+        if (!active) return
+        stop?.()
+        // A failed request is not a negative eligibility decision. Rejoin the
+        // viewport batch for each retry; never retry the fork itself.
+        if (value === null && delays.length) timer = setTimeout(watch, delays.shift())
+        else setCheck({ owner: actions, allowed: value })
+      })
+    }
+    watch()
+    return () => { active = false; clearTimeout(timer); stop?.() }
   }, [actions, point.uuid, point.ts, allowed])
   const checking = !!actions && allowed === undefined
-  const label = checking ? 'Checking fork…' : 'kind' in point
+  const retry = allowed === null
+  const label = retry ? 'Retry fork check' : checking ? 'Checking fork…' : 'kind' in point
     ? (allowed ? 'Fork before this message' : 'Cannot fork this message')
     : (allowed ? 'Fork after this reply' : 'Cannot fork this reply')
   return (
-    <button type="button" ref={ref} title={label} aria-label={label} disabled={!allowed}
+    <button type="button" ref={ref} title={label} aria-label={label} disabled={!allowed && !retry}
       className="inline-flex items-center justify-center rounded-md px-1.5 py-1 text-fg-3 enabled:hover:bg-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-50"
-      onClick={(event) => { event.stopPropagation(); if (allowed) actions?.run(point) }}>
-      {checking ? <Loader2 className="size-4 animate-spin" /> : (
+      onClick={(event) => {
+        event.stopPropagation()
+        if (retry) setCheck(undefined)
+        else if (allowed) actions?.run(point)
+      }}>
+      {retry ? <RefreshCw className="size-4" /> : checking ? <Loader2 className="size-4 animate-spin" /> : (
         <span className="relative size-4">
           <GitFork className="size-4" />
           {!allowed && <span aria-hidden className="absolute left-1/2 top-1/2 h-[2px] w-[19px] -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-full bg-current" />}

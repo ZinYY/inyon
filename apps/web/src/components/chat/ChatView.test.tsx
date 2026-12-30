@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { ChatItem, SendState } from '@inyon/protocol'
 import { ChatView, reconnect } from './ChatView.tsx'
 import { GoalRow } from './Messages.tsx'
+import { ForkButton, forkChecks } from './ForkButton.tsx'
 import { buildRows } from '../../lib/chat.ts'
 import { patchChat, useStore } from '../../lib/store.ts'
 import { api } from '../../lib/api.ts'
@@ -95,18 +96,20 @@ describe('ChatView', () => {
   const load = (items: ChatItem[], info = chatInfo({ sessionId: 'current' })) => act(() => emit({ t: 'chat.reset', key: 'box:%1', info, items, hasMore: true }))
 
   for (const agent of ['claude', 'codex', 'antigravity'] as const) {
-    for (const kind of ['previous reply', 'final reply', 'user input'] as const) test(`fork a ${agent} ${kind} with the correct unsent draft`, async () => {
+    for (const kind of ['previous reply', 'final reply', 'reply with new input', 'user input'] as const) test(`fork a ${agent} ${kind} with the correct unsent draft`, async () => {
       const last = kind === 'final reply'
       const input = kind === 'user input'
-      const target = '%6' + ({ claude: '1', codex: '2', antigravity: '3' }[agent]) + (input ? 2 : Number(last))
+      const arriving = kind === 'reply with new input'
+      const target = '%6' + ({ claude: '1', codex: '2', antigravity: '3' }[agent]) + (input ? 2 : arriving ? 3 : Number(last))
       const machine = (pane: string, sessionId: string) => agentPane(pane, agent, { agent: { kind: agent, pid: 1, state: 'idle', sessionId } })
       useStore.setState({ connected: true, hosts: [host('box', { panes: [machine('%1', 'current'), machine(target, 'child')] })] })
       const go = mock((_pane: string) => {})
       const draft = '  Where in San Diego?\n'.repeat(80) + 'Sunset only.  '
-      const mid = item.text('Looking up a garden')
-      const first = item.text('Balboa Park')
-      const final = item.text('Sunset Cliffs')
-      const source = [item.user('San Diego?'), mid, item.user('A garden?'), item.thinking('Parks'), first, item.end(), item.user(draft), final, ...(agent === 'claude' ? [] : [item.end()])]
+      const source = [
+        item.user('San Diego?'), item.text('Looking up a garden'), item.user('A garden?'), item.thinking('Parks'),
+        item.text('Balboa Park'), item.end(), item.user(draft), item.text('Sunset Cliffs'), ...(agent === 'claude' ? [] : [item.end()]),
+      ]
+      const [, mid, , , first, , , final] = source
       const originalObserver = globalThis.IntersectionObserver
       globalThis.IntersectionObserver = class {
         constructor(private cb: IntersectionObserverCallback) {}
@@ -117,7 +120,7 @@ describe('ChatView', () => {
       const checks = spyOn(api, 'checkForks').mockResolvedValue({ available: [true, false, false, true, true, true] })
       const fork = spyOn(api, 'forkBefore').mockResolvedValue({ pane: target, sessionId: 'child' })
       const refresh = spyOn(api, 'refreshConversation').mockResolvedValue({
-        reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: 'child' }), items: source.slice(0, last ? 9 : 6), hasMore: false },
+        reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: 'child' }), items: source.slice(0, last || arriving ? 9 : 6), hasMore: false },
         screen: { working: false, width: 80 },
       })
       const renderPane = (pane: string) => <><ChatView key={pane} host="box" pane={pane} agent={agent} onTerminal={() => {}} onFork={go} /><ConfirmHost /></>
@@ -136,9 +139,9 @@ describe('ChatView', () => {
         expect(checks).toHaveBeenCalledTimes(1)
         expect(checks).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: source[0].uuid, ts: source[0].ts,
           afterReply: false, inputIndices: [0, 2, 4], also: [mid, source[2], first, source[6], final].map(i => [i.uuid, i.ts]) })
-        const point = input ? source[6] : last ? final : first
+        const point = input ? source[6] : last || arriving ? final : first
         const button = input ? screen.getAllByRole('button', { name: 'Fork before this message' })[1]
-          : screen.getAllByRole('button', { name: 'Fork after this reply' })[Number(last)]
+          : screen.getAllByRole('button', { name: 'Fork after this reply' })[Number(last || arriving)]
         if (input) {
           expect(button.previousElementSibling?.tagName).toBe('SPAN')
           expect(button.nextElementSibling?.getAttribute('aria-label')).toBe('Copy')
@@ -152,13 +155,18 @@ describe('ChatView', () => {
         expect(go).not.toHaveBeenCalled()
         expect(useStore.getState().chats['box:%1'].clearing).toBeUndefined()
         fireEvent.click(button)
+        const latest = arriving ? [...source, item.user('date', { shell: true }), item.user(draft), item.user('Another San Diego stop?')] : source
+        if (arriving) {
+          load(latest, chatInfo({ sessionId: 'current', agent }))
+          await flush()
+        }
         fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
         await flush()
         expect(fork).toHaveBeenCalledTimes(1)
         await flush()
         expect(fork).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: point.uuid, ts: point.ts, ...(!input && { afterReply: true }) })
         expect(go).toHaveBeenCalledWith(target)
-        expect(useStore.getState().chats['box:%1'].items).toEqual(source)
+        expect(useStore.getState().chats['box:%1'].items).toEqual(latest)
         view.rerender(renderPane(target))
         await flush()
         expect(view.container.querySelector('textarea')?.value).toBe(last ? '' : draft)
@@ -201,6 +209,46 @@ describe('ChatView', () => {
       } finally { check.mockRestore(); fork.mockRestore(); refresh.mockRestore() }
     })
   }
+
+  test('a temporary batch failure retries only the check and respects the resulting denial', async () => {
+    const checks = spyOn(api, 'checkForks').mockRejectedValueOnce(new Error('SSH timeout')).mockResolvedValue({ available: [true, false] })
+    const fork = spyOn(api, 'forkBefore')
+    const observer = globalThis.IntersectionObserver
+    globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver
+    try {
+      useStore.setState({ connected: true, hosts: [host('box', { panes: [agentPane('%1', 'codex', { agent: { kind: 'codex', pid: 1, state: 'idle', sessionId: 'current' } })] })] })
+      render(<ChatView host="box" pane="%1" agent="codex" onTerminal={() => {}} onFork={() => {}} />)
+      load([item.user('San Diego?'), item.text('Balboa Park'), item.end()], chatInfo({ sessionId: 'current', agent: 'codex' }))
+      expect(await screen.findByRole('button', { name: 'Fork before this message' }, { timeout: 2200 })).toBeTruthy()
+      expect((screen.getByRole('button', { name: 'Cannot fork this reply' }) as HTMLButtonElement).disabled).toBe(true)
+      expect(checks).toHaveBeenCalledTimes(2)
+      expect(fork).not.toHaveBeenCalled()
+    } finally { globalThis.IntersectionObserver = observer; checks.mockRestore(); fork.mockRestore() }
+  })
+
+  test('a sustained outage offers a manual check, without ever creating a session', async () => {
+    const checks = spyOn(api, 'checkForks').mockRejectedValue(new Error('SSH timeout'))
+    const run = mock(() => {})
+    const observer = globalThis.IntersectionObserver
+    globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver
+    jest.useFakeTimers()
+    try {
+      const actions = { observe: forkChecks('box', '%1', 'codex', 'current'), run }
+      render(<ForkButton point={{ uuid: 'answer', ts: 'stamp' }} actions={actions} />)
+      const advance = async (ms: number) => { act(() => jest.advanceTimersByTime(ms)); await flush() }
+      await advance(100)
+      await advance(750)
+      await advance(2200)
+      await advance(30000)
+      expect(checks).toHaveBeenCalledTimes(3)
+      checks.mockResolvedValue({ available: [true] })
+      fireEvent.click(screen.getByRole('button', { name: 'Retry fork check' }))
+      await advance(100)
+      expect(checks).toHaveBeenCalledTimes(4)
+      expect(screen.getByRole('button', { name: 'Fork after this reply' })).toBeTruthy()
+      expect(run).not.toHaveBeenCalled()
+    } finally { jest.useRealTimers(); globalThis.IntersectionObserver = observer; checks.mockRestore() }
+  })
 
   test('a late fork check cannot enable another input or start a fork', async () => {
     const first = item.user('San Diego sunset')

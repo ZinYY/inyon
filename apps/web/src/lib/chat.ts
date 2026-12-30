@@ -22,7 +22,7 @@ export type Part =
 
 export type Row =
   | { type: 'user'; key: string; item: UserItem }
-  | { type: 'assistant'; key: string; parts: Part[]; ts: string; durationMs?: number; open: boolean; reply?: { uuid: string; ts: string; draft: string } }
+  | { type: 'assistant'; key: string; parts: Part[]; ts: string; durationMs?: number; open: boolean; reply?: { uuid: string; ts: string } }
   | { type: 'command'; key: string; name: string; args: string; output?: string }
   | { type: 'notice'; key: string; item: ItemOf<'notice'> }
   | { type: 'goal'; key: string; item: ItemOf<'goal'> }
@@ -67,7 +67,7 @@ export function buildRows(items: ChatItem[]): Row[] {
         const b = i.block
         if (b.type === 'text') {
           t.parts.push({ type: 'text', key: i.uuid, text: b.text })
-          t.reply = { uuid: i.uuid, ts: i.ts, draft: '' }
+          t.reply = { uuid: i.uuid, ts: i.ts }
         }
         else if (b.type === 'thinking') t.parts.push({ type: 'thinking', key: i.uuid, text: b.text })
         else {
@@ -117,13 +117,6 @@ export function buildRows(items: ChatItem[]): Row[] {
         }
         break
     }
-  }
-  // Use the full next user message, not the folded or rendered preview.
-  let draft = ''
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const row = rows[i]
-    if (row.type === 'user' && !row.item.shell) draft = row.item.text
-    if (row.type === 'assistant' && row.reply) row.reply.draft = draft
   }
   return rows
 }

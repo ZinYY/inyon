@@ -232,9 +232,20 @@ def agy_history(data):
                     apply_step(steps, fences, {k:v for k,v in row.items() if k in CHAT_FIELDS})
     current = native_snapshot(db, None)
     require(current, "Antigravity history changed during the read. Please retry.")
-    records = {i:r for i,r in sorted(steps.items()) if record_time(r) is not None
-               and current[0].get(i) == int(record_time(r))}
+    # A missing step could hide a user turn. Keep only the continuous,
+    # verified prefix, including inherited steps from a native fork.
+    records = {}
+    for i, row in sorted(steps.items()):
+        created = record_time(row)
+        if i != len(records) or created is None or current[0].get(i) != int(created):
+            break
+        records[i] = row
     return db, records, current
+
+
+def agy_completed_reply(row):
+    return (row.get("type") == "PLANNER_RESPONSE" and row.get("status") == "DONE"
+            and not row.get("tool_calls") and bool((row.get("content") or "").strip()))
 
 
 def agy_inputs(records, keys):
@@ -244,7 +255,7 @@ def agy_inputs(records, keys):
     seen_user, reply = False, None
     for i, row in records.items():
         if row["type"] == "PLANNER_RESPONSE":
-            reply = i
+            reply = i if agy_completed_reply(row) else None
         elif row["type"] == "USER_INPUT":
             key = ("s" + str(i), row.get("created_at"))
             # The initial prompt starts empty. Subsequent prompts need a
@@ -260,7 +271,8 @@ def agy_point(data):
     at = int(data["message"][1:])
     db, records, current = agy_history(data)
     key = (data["message"], data["ts"])
-    target = records.get(at, {})
+    require(at in records, "Incomplete Antigravity history. Refresh and try again.")
+    target = records[at]
     require(target.get("type") == "USER_INPUT" and target.get("created_at") == data["ts"])
     points = agy_inputs(records, {key})
     require(key in points, "Antigravity has no completed reply before this message.")
@@ -359,8 +371,7 @@ def fork_points(data, keys, inputs):
                 continue
             at = int(match[1])
             row = records.get(at, {})
-            if (row.get("type") == "PLANNER_RESPONSE" and row.get("created_at") == key[1]
-                    and row.get("status") == "DONE" and not row.get("tool_calls") and (row.get("content") or "").strip()):
+            if row.get("created_at") == key[1] and agy_completed_reply(row):
                 points[key] = (db, at + 1, records, current, at)
     return points
 
