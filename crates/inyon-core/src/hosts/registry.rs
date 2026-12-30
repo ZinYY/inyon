@@ -53,6 +53,25 @@ use crate::re;
 use crate::tmux::grid;
 use crate::tmux::tmux::{capture_panes, find_transcript, probe, AgentProc, HookPaneState, LiveTmux, ProbeResult, TmuxProbe, TranscriptProc};
 
+// While the Hub waits for a newly created split, publish only that exact
+// process mapping as soon as the normal inventory has proved its identity.
+// Other panes, quota lookups and titles still finish in the ordinary poll.
+type PendingForkKey = (String, String);
+thread_local! {
+    static PENDING_FORKS: RefCell<HashMap<PendingForkKey,(AgentKind,String)>> = RefCell::new(HashMap::new());
+}
+pub(crate) struct PendingFork(PendingForkKey);
+pub(crate) fn expect_fork(host: &str, pane: &str, kind: AgentKind, session: &str) -> PendingFork {
+    let key = (host.to_owned(), pane.to_owned());
+    PENDING_FORKS.with(|m| m.borrow_mut().insert(key.clone(), (kind,session.to_owned())));
+    PendingFork(key)
+}
+impl Drop for PendingFork {
+    fn drop(&mut self) {
+        PENDING_FORKS.with(|m| m.borrow_mut().remove(&self.0));
+    }
+}
+
 /// Puts the agent windows nobody's tmux client shows on the wide grid (see tmux::grid). psmux
 /// sizes its windows its own way, so Windows is left alone.
 fn rest_windows(rt: &Rt, host: &Host, p: &ProbeResult) {
@@ -1626,6 +1645,33 @@ impl Registry {
                 }
                 info.transcript_path = Some(path);
                 info.mapped_by = Some(cached.by);
+            }
+        }
+        if revision == rt.borrow().identity_revision && info.codex_side != Some(true)
+            && info.transcript_path.as_ref().is_some_and(|path| !path.is_empty())
+            && PENDING_FORKS.with(|m| {
+                let m = m.borrow();
+                !m.is_empty() && m.get(&(host_id.clone(),p.id.clone())).is_some_and(|(kind,session)|
+                    info.kind == *kind && info.session_id.as_ref() == Some(session))
+            }) {
+            // Only the new one-pane tmux session can be inserted early. Never
+            // replace an existing process or publish an unrelated partial host.
+            let mut candidate = pr.borrow().sessions.iter().find(|s| s.windows.len()==1
+                && s.windows[0].panes.len()==1 && s.windows[0].panes[0].id==p.id).cloned();
+            if let Some(session) = candidate.as_mut() {
+                session.windows[0].panes[0].agent = Some(info.clone());
+                let mut r = rt.borrow_mut();
+                if r.state.status == HostStatus::Online && !r.stopped {
+                    if let Some(existing) = r.state.sessions.iter_mut().find(|s| s.id==session.id) {
+                        if let Some(slot) = existing.windows.iter_mut().flat_map(|w| &mut w.panes).find(|q| q.id==p.id) {
+                            if slot.agent.as_ref().is_none_or(|a| a.pid==info.pid && a.session_id.is_none()) {
+                                slot.agent = Some(info.clone());
+                            }
+                        }
+                    } else if !panes(&r.state.sessions).any(|q| q.id==p.id) {
+                        r.state.sessions.push(session.clone());
+                    }
+                }
             }
         }
         // live numbers

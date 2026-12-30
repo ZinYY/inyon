@@ -35,6 +35,16 @@ describe('requests', () => {
     expect(first).toEqual(retry)
     expect(first.requestId).not.toBe(next.requestId)
   })
+  test('truncated success retries the exact same rewind while a conflict never retries', async () => {
+    const point = { agent: 'codex' as const, sessionId: 'trip', message: 'u2', ts: 'stamp', tail: ['u2', 'stamp'] as [string, string] }
+    reply = () => { reply = ok({ ready: true }); return new Response('{"rea', { status: 200 }) }
+    await api.rewind('box', '%1', point)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(await fetchMock.mock.calls[0][0].json()).toEqual(await fetchMock.mock.calls[1][0].json())
+    reply = () => new Response(JSON.stringify({ error: 'Another action is already in progress' }), { status: 409 })
+    expect((await failure(api.forkBefore('box', '%1', point))).status).toBe(409)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
   test('reordering moves just one machine and cannot overwrite its configuration', async () => {
     await api.orderHost('my box', 'first')
     expect(sent().method).toBe('POST')

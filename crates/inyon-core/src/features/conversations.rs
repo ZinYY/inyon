@@ -645,6 +645,11 @@ pub struct Switched {
     pub switched: bool,
 }
 
+pub(crate) fn switching(host: &str, pane: &str) -> bool {
+    let key = crate::js::stringify(&serde_json::json!([host, pane]));
+    SWITCHING.with(|s| s.borrow().contains(&key))
+}
+
 /// Opens another conversation in the pane. A running agent is asked to exit the way /exit would
 /// (a running turn is stopped first, so the conversation it leaves is saved) and the pane stays
 /// open; then the agent starts again with that conversation. `asked` is the body's `agent` with a

@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { AgentKind } from '@inyon/protocol'
 import { clearConversation, changeConversation, sendTransition, isClearCommand, transitionCommand, refreshClearedConversation, waitForConnection, recoverConnection } from './clearConversation.ts'
 import { patchChat, useStore } from './store.ts'
-import { api, emit, socket } from '../test/fakes.ts'
+import { api, emit, socket, realApiModule } from '../test/fakes.ts'
 import { agentPane, chatInfo, host, item } from '../test/fixtures.ts'
 import { flush, renderSettled } from '../test/render.tsx'
 import { PanePage } from '../pages/PanePage.tsx'
@@ -287,4 +287,19 @@ test('a temporarily offline machine remains eligible for automatic reconnect', a
   api.refreshConversation.mockRejectedValue(Object.assign(new Error('The machine is still reconnecting.'), { status: 503 }))
   useStore.setState({ connected: true }); await recoverConnection('box', pane)
   expect(useStore.getState().chats[key].clearing).toMatchObject({ phase: 'failed', reconnect: true })
+})
+
+for (const operation of ['Edit', 'Fork', 'Rewind']) test(operation + ' conflict shows the Hub reason and leaves the source usable', async () => {
+  const { pane, key } = conversation()
+  const before = useStore.getState().chats[key].items
+  const reason = 'Another action is already in progress for this conversation.'
+  const rewind = operation === 'Rewind'
+  const result = await changeConversation('box', pane, operation === 'Edit' ? 'Forking and sending edited message' : operation,
+    async () => { throw new realApiModule.ApiError(409, reason) }, { rewound: rewind }, { messageFork: !rewind })
+  expect(result).toBe(false)
+  const state = useStore.getState()
+  expect(state.chats[key].clearing).toBeUndefined()
+  expect(state.chats[key].items).toEqual(before)
+  expect(state.toasts.at(-1)?.body).toBe(reason)
+  expect(api.refreshConversation).not.toHaveBeenCalled()
 })

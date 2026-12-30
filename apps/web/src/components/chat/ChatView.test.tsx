@@ -233,7 +233,7 @@ describe('ChatView', () => {
         } else {
           expect(refresh).not.toHaveBeenCalled()
           expect(rewind).toHaveBeenCalledTimes(1)
-          expect(rewind).toHaveBeenCalledWith('box', '%1', point)
+          expect(rewind).toHaveBeenCalledWith('box', '%1', { ...point, tail: [selected.uuid, selected.ts] })
           expect(useStore.getState().chats['box:%1'].items).toEqual(source.slice(0,3))
           expect(view.container.querySelector('textarea')?.value).toBe(original)
           fireEvent.change(view.container.querySelector('textarea')!, { target: { value: '' } })

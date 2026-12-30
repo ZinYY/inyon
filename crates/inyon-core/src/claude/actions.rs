@@ -160,6 +160,7 @@ where
     Fut: Future<Output = HubResult<T>> + 'static,
 {
     let key = crate::js::json::stringify(&json!([host_id, pane_id]));
+    let allowed = message_guard::check(host_id, pane_id);
     let done = Deferred::new();
     let prev = LANES.with(|l| l.borrow_mut().insert(key.clone(), done.clone()));
     let result = spawn_task(async move {
@@ -167,6 +168,7 @@ where
         if let Some(p) = prev {
             p.wait().await;
         }
+        allowed?;
         f().await
     });
     result.wait()
@@ -398,6 +400,7 @@ pub(super) async fn empty_input(host_id: &str, pane_id: &str, mut draft: String)
 
 /// What makes a message unsendable before anything is typed (send_message_to_pane checks the same).
 fn check_send(host_id: &str, pane_id: &str, text: &str) -> HubResult<()> {
+    message_guard::check(host_id, pane_id)?;
     let (_, found) = agent_pane(host_id, pane_id)?;
     if found.pane.agent.is_none() {
         return Err(http(409, "No agent is running in this pane"));
@@ -870,6 +873,7 @@ pub async fn stop_task(host_id: &str, output_file: Option<&str>, id: Option<&str
 /// Picks an option in the prompt on screen, optionally typing free text after it. `question` is the
 /// prompt key of the question the answer was given for; another question on screen now is refused.
 pub async fn answer(host_id: &str, pane_id: &str, option: u32, text: Option<&str>, question: Option<&str>) -> HubResult<()> {
+    message_guard::check(host_id, pane_id)?;
     let (host, found) = agent_pane(host_id, pane_id)?;
     if let Some(w) = watchers().peek(host_id, pane_id) {
         if w.answer_api(option, text).await? {
@@ -987,6 +991,7 @@ fn mid_turn(p: &ScreenPrompt) -> bool {
 }
 
 pub async fn keys(host_id: &str, pane_id: &str, list: &[String]) -> HubResult<()> {
+    message_guard::check(host_id, pane_id)?;
     let (host, _) = agent_pane(host_id, pane_id)?;
     send_keys(&host, pane_id, &keys_of(list)).await?;
     // Esc cancels the question and the turn with it
@@ -1591,6 +1596,7 @@ async fn pick_codex_model(host_id: &str, pane_id: &str, model: Option<&str>, eff
 /// highlighted, then Enter): the later turns are dropped and the message comes back into the box to
 /// edit. With no text, it picks your last message.
 pub async fn codex_rewind(host_id: &str, pane_id: &str, text: Option<&str>) -> HubResult<()> {
+    message_guard::check(host_id, pane_id)?;
     let (host, found) = agent_pane(host_id, pane_id)?;
     if found.pane.agent.as_ref().map(|a| a.kind) != Some(AgentKind::Codex) {
         return Err(http(400, "Only for Codex"));
@@ -1856,6 +1862,7 @@ pub async fn reconnect_agent(host_id: &str, pane_id: &str) -> HubResult<()> {
 /// Stops an observed active turn, including token output without a spinner. Only retry while
 /// a fresh screen still shows working, since a stray double Esc can open the rewind menu.
 pub async fn interrupt(host_id: &str, pane_id: &str) -> HubResult<()> {
+    message_guard::check(host_id, pane_id)?;
     // one stop at a time per pane, and none within a second of the last: a second Esc that lands
     // after the agent stopped opens Claude Code's rewind menu or clears the box
     let k = format!("{host_id}\u{1}{pane_id}");
@@ -2636,6 +2643,7 @@ async fn fork_claude_rewind(host: &Host, session: &str, selected: &super::branch
     Ok(id.unwrap())
 }
 
+pub mod message_guard;
 mod rewind;
 pub use rewind::rewind_message;
 
@@ -2648,6 +2656,9 @@ pub struct ForkPoint {
     ts: String,
     #[serde(default)]
     after_reply: bool,
+    // The newest user input seen when the rewind confirmation opened.
+    #[serde(default)]
+    tail: Option<(String, String)>,
     // Kept out of command lines and the read-only history helper.
     #[serde(default)]
     edit: Option<String>,
@@ -2673,6 +2684,7 @@ fn fork_script(kind: AgentKind) -> String {
 /// Resolve the point against the live pane, then fork via the agent's own API.
 /// No prompt text, working directory, executable or transcript path comes from the browser.
 pub async fn fork_before(host_id: &str, pane_id: &str, mut point: ForkPoint) -> HubResult<Value> {
+    let _guard = message_guard::acquire(host_id, pane_id)?;
     let edit = point.edit.take();
     if edit.as_ref().is_some_and(|text| point.after_reply || text.is_blank()) {
         return Err(http(400, "Edit requires a nonempty user message."));
@@ -2684,6 +2696,7 @@ pub async fn fork_before(host_id: &str, pane_id: &str, mut point: ForkPoint) -> 
     let launched = now_ms();
     let target = result["pane"].as_str().ok_or_else(|| http(409, "Missing fork target."))?.to_owned();
     let child = result["sessionId"].as_str().map(str::to_owned);
+    let _expected = child.as_deref().map(|id| crate::hosts::registry::expect_fork(host_id, &target, kind, id));
     // Discovery belongs to the hub even when there is no browser watching.
     let ready = super::transition::refresh(host_id, &target, super::transition::RefreshOptions {
         agent: Some(kind), session: child.clone(), fresh_fork: true, allow_prompt: true, ..Default::default()
@@ -2692,7 +2705,10 @@ pub async fn fork_before(host_id: &str, pane_id: &str, mut point: ForkPoint) -> 
     let live = registry().pane_agent(host_id, &target);
     let verified = live.as_ref().is_some_and(|a| a.kind == kind && a.session_id.as_deref() != Some(source.as_str())
         && child.as_ref().is_none_or(|s| a.session_id.as_ref() == Some(s)));
-    if verified && ready.is_ok() { result["ready"] = json!(true); }
+    if verified && ready.is_ok() {
+        result["ready"] = json!(true);
+        registry().emit(RegistryEvent::Overview);
+    }
     if let Some(text) = edit {
         let send = async {
             let ready = ready?;
@@ -2812,6 +2828,11 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     if check_only {
         return Ok(result);
     }
+    // A local operator can change the pane while the helper runs.
+    if !registry().pane_agent(host_id, pane_id).is_some_and(|live|
+        live.kind == kind && live.pid == a.pid && live.session_id.as_deref() == Some(session) && live.codex_side != Some(true)) {
+        return Err(http(409, "The source conversation changed. Check its history before trying again."));
+    }
     let child = match result.get("sessionId") {
         Some(Value::String(id)) if !id.is_empty() && id != session && is_session_id_str(Some(id), Some(kind)) => Some(id.as_str()),
         // Claude and AGY allocate their empty history on the first send.
@@ -2852,11 +2873,14 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
         shell_ready(&host, &target, 8000).await?;
         type_into(&host, &target, &line, true).await?;
     }
-    registry().refresh(host_id, 100);
+    // A scan started immediately after Enter can see the shell before exec.
+    // Allow the CLI to start before the first inventory, avoiding an extra pass.
+    if posix { sleep(300).await; }
     Ok(json!({"pane":target, "sessionId":child}))
 }
 
 pub async fn fork_conversation(host_id: &str, pane_id: &str) -> HubResult<String> {
+    message_guard::check(host_id, pane_id)?;
     require_tmux_management(host_id)?;
     let (host, found) = agent_pane(host_id, pane_id)?;
     let Some(a) = found.pane.agent.clone().filter(|a| matches!(a.kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Opencode)) else {

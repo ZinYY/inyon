@@ -1075,6 +1075,7 @@ pub fn add(routes: &mut Routes) {
                 let b = r.body().await?;
                 let agent = field(&b, "agent")?.filter(|v| truthy(Some(v))).cloned();
                 let sid = field(&b, "id")?.cloned();
+                actions::message_guard::check(&id(&r), &pane(&r))?;
                 Ok(json_of(&conversations::switch_conversation(&id(&r), &pane(&r), agent.as_ref(), sid.as_ref()).await?))
             }),
         )],
@@ -1091,6 +1092,7 @@ async fn message_action(host: String, pane: String, body: Value, rewind: bool) -
         None => inyon_core::ids::random_uuid(),
     };
     let key = inyon_core::js::stringify(&json!(["message-action", host, pane, rid]));
+    let source = body["sessionId"].as_str().unwrap_or_default().to_owned();
     let identity = inyon_core::js::stringify(&json!([rewind, body]));
     let point = serde_json::from_value(body).map_err(|_| http(400, "Invalid message action"))?;
     let (h, p) = (host.clone(), pane.clone());
@@ -1103,14 +1105,21 @@ async fn message_action(host: String, pane: String, body: Value, rewind: bool) -
         // Resolve as a receipt on either outcome. Keep snapshots and user
         // text out of this cache, and persist only the request digest.
         Ok(outcome.unwrap_or_else(|err| json!({"failure":err.message, "status":err.status.unwrap_or(409)})))
-    })).await?.ok_or_else(|| http(409, "Hub restarted after this action. Check the conversation before retrying."))?;
+    })).await.map_err(|e| http(409, e.message))?.ok_or_else(|| http(409, "Hub restarted after this action. Check the conversation before retrying."))?;
     if let Some(error) = result["failure"].as_str() {
-        return Err(http(result["status"].as_u64().unwrap_or(409) as u16, error));
+        // An authoritative failure receipt must not be retried as a network outage.
+        let status = result["status"].as_u64().unwrap_or(409) as u16;
+        return Err(http(if (400..500).contains(&status) && !matches!(status, 408 | 429) { status } else { 409 }, error));
     }
     if result["ready"] == true {
         let target = result["pane"].as_str().unwrap_or(&pane);
+        let expected = if rewind { Some(source.as_str()) } else { result["sessionId"].as_str() };
+        if let Some(sid) = expected {
+            if !registry().pane_agent(&host, target).is_some_and(|a| a.session_id.as_deref() == Some(sid)) {
+                return Err(http(409, "The conversation changed after this action. Check the destination before trying again."));
+            }
+        }
         if let Some(w) = inyon_core::claude::watcher::watchers().peek(&host, target) {
-            let expected = result["sessionId"].as_str();
             if expected.is_none() || w.info().session_id.as_deref() == expected {
                 if let Some(reset) = w.snapshot() {
                     let draft = inyon_core::claude::drafts::get_draft(&inyon_protocol::chat_key(&host, target));

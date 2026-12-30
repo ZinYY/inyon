@@ -547,7 +547,7 @@ impl ChatWatcher {
 
     /// Only the user prompts between the live tail and the requested boundary.
     /// Do not copy assistant/tool payloads into navigation state.
-    pub(super) fn rewind_inputs(&self, session: &str, message: &str, stamp: &str) -> Option<Vec<String>> {
+    pub(super) fn rewind_inputs(&self, session: &str, message: &str, stamp: &str, tail: Option<&(String,String)>) -> Option<Vec<String>> {
         let st = self.st.borrow();
         if !st.ready || st.behind.is_some() || st.info.session_id.as_deref() != Some(session) { return None; }
         let mut steps = Vec::new();
@@ -555,6 +555,7 @@ impl ChatWatcher {
             if let ChatItem::User { uuid, ts, text, shell, images, .. } = item {
                 if *shell == Some(true) { continue; }
                 if text.trim().is_empty() || *images != 0 { return None; }
+                if steps.is_empty() && tail.is_some_and(|(id, at)| id != uuid || at != ts) { return None; }
                 if uuid == message && ts == stamp {
                     steps.push(text.clone());
                     return Some(steps);

@@ -375,7 +375,10 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     // Re-read at confirmation: another client can append, rewind or switch
     // while the dialog is open. Match the saved identity, never the text.
     const current = useStore.getState().chats[key]
-    if (current?.info?.sessionId !== source) return
+    if (current?.info?.sessionId !== source) {
+      toast({ title: 'The conversation changed. Select the message again.', tone: 'error' })
+      return
+    }
     const index = current.items.findIndex(i => i.kind === (after ? 'assistant' : 'user') && i.uuid === item.uuid && i.ts === item.ts)
     if (index < 0) {
       toast({ title: 'The selected message changed. Please select it again.', tone: 'error' })
@@ -418,6 +421,8 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
 
   const rewind = useCallback(async (item: UserItem) => {
     if (!agent || !source || !visible.current || isClearing(host, pane)) return
+    const tail = useStore.getState().chats[key]?.items.findLast((i) => i.kind === 'user' && !i.shell)
+    if (!tail) return
     const confirmed = await confirmAction({
       title: 'Rewind to here?',
       body: 'This message and everything after it will be removed from this conversation. Its full text will replace your draft without sending it. Files will stay unchanged.',
@@ -432,10 +437,10 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     }
     let restored = false
     await changeConversation(host, pane, 'Rewinding conversation', async () => {
-      const result = await api.rewind(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts })
+      const result = await api.rewind(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts, tail: [tail.uuid, tail.ts] })
       restored = true
       return result
-    }, { agent, rewound: true }, {
+    }, { agent, session: source, rewound: true }, {
       onReady: () => {
         if (!restored) return
         restoreRewindDraft(key, item.text)

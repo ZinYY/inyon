@@ -1,5 +1,5 @@
 import { chatKey, type AgentKind, type ScreenState, type ServerMsg } from '@inyon/protocol'
-import { api, withRetries } from './api.ts'
+import { api, ApiError, withRetries } from './api.ts'
 import { socket } from './socket.ts'
 import { patchChat, toast, useStore, type ChatState } from './store.ts'
 import { inheritReadingPosition } from './readingPosition.ts'
@@ -132,10 +132,17 @@ export async function changeConversation(
     const snapshot = result && typeof result === 'object' && 'snapshot' in result ? result.snapshot as RefreshedConversation : undefined
     return await finish(host, pane, operation, snapshot)
   } catch (e) {
+    if (operation.options.rewound && current(key, operation)) {
+      toast({ title: 'Could not rewind', body: (e as Error).message, tone: 'error' })
+      if (e instanceof ApiError && e.status === 409) {
+        patchChat(key, () => ({ clearing: undefined }))
+        return false
+      }
+    }
     if (operation.messageFork && !operation.target && current(key, operation)) {
       // No new pane to refresh. Never retry the mutation or refresh the source as the fork.
       patchChat(key, () => ({ clearing: undefined }))
-      toast({ title: 'Could not fork', body: (e as Error).message, tone: 'error' })
+      toast({ title: operation.label.includes('edited') ? 'Could not send edit' : 'Could not fork', body: (e as Error).message, tone: 'error' })
       return false
     }
     if (current(key, operation)) patchChat(key, () => ({ clearing: { ...operation, phase: 'failed', error: (e as Error).message } }))

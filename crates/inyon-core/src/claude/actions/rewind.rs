@@ -77,7 +77,30 @@ impl Picker<'_> {
         caps.shift_remove(self.pane).ok_or_else(|| http(409, "The terminal is unavailable."))
     }
 
-    async fn selection(&self, previous: &[String], expected: &str) -> HubResult<Vec<String>> {
+    // Send one picker movement and read the first frame in a single SSH
+    // round trip. Validate every highlight on the Hub before the next key.
+    async fn move_and_capture(&self, key: &str) -> HubResult<Vec<String>> {
+        self.verify()?;
+        if self.host.config().kind != inyon_protocol::HostKind::Ssh || on_psmux(self.id) {
+            self.keys(&[key]).await?;
+            return Ok(Vec::new());
+        }
+        let p = shq(self.pane);
+        let command = if key == "open" {
+            format!("tmux send-keys -t {p} Escape && sleep 0.12 && tmux send-keys -t {p} Escape")
+        } else {
+            format!("tmux send-keys -t {p} {}", shq(key))
+        };
+        let cmd = format!("{command} && sleep 0.09 && tmux display-message -p -t {p} '@@CAP #{{pane_id}} cursor=#{{cursor_x}}' \\; capture-pane -p -e -t {p}");
+        let r = self.host.run(&cmd).await?;
+        if r.code != 0 { return Err(http(409, "The terminal did not confirm the rewind selection.")); }
+        Ok(crate::tmux::tmux::parse_captures(&r.stdout).shift_remove(self.pane).unwrap_or_default())
+    }
+
+    async fn selection(&self, previous: &[String], expected: &str, first: Vec<String>) -> HubResult<Vec<String>> {
+        if first != previous && picked(self.point.agent, &first).is_some_and(|s| label_matches(&s,expected)) {
+            return Ok(first);
+        }
         for _ in 0..16 {
             sleep(90).await;
             let lines = self.capture().await?;
@@ -89,7 +112,8 @@ impl Picker<'_> {
     }
 
     async fn claude_confirm(&self, prompt: &str) -> HubResult<()> {
-        self.keys(&["Enter"]).await?;
+        let first = self.move_and_capture("Enter").await?;
+        if claude_choice(&first, prompt) == Some(0) { return Ok(()); }
         let mut moved = false;
         for _ in 0..24 {
             sleep(100).await;
@@ -108,23 +132,22 @@ impl Picker<'_> {
     async fn navigate(&self, steps: &[String]) -> HubResult<()> {
         let codex = self.point.agent == AgentKind::Codex;
         self.verify()?;
-        if self.host.config().kind == inyon_protocol::HostKind::Ssh && !on_psmux(self.id) {
-            // Time the double Escape locally, independent of SSH latency.
-            let p = shq(self.pane);
-            let r = self.host.run(&format!("tmux send-keys -t {p} Escape && sleep 0.12 && tmux send-keys -t {p} Escape")).await?;
-            if r.code != 0 { return Err(http(409, "Could not open the rewind picker.")); }
+        let mut first = if self.host.config().kind == inyon_protocol::HostKind::Ssh && !on_psmux(self.id) {
+            self.move_and_capture("open").await?
         } else {
             self.keys(&["Escape"]).await?;
             sleep(125).await;
             self.keys(&["Escape"]).await?;
-        }
-        let mut frame = if codex { Vec::new() } else { self.selection(&[], "(current)").await? };
+            Vec::new()
+        };
+        let mut frame = if codex { Vec::new() } else { self.selection(&[], "(current)", std::mem::take(&mut first)).await? };
         // Count from the live tail. Repeated or wrapped labels cannot cause an
         // early stop. Wait for the highlight to move before advancing again.
         for (index, expected) in steps.iter().enumerate() {
             if now_ms() >= self.until { return Err(http(409, "Rewind timed out before confirmation.")); }
-            if !codex || index > 0 { self.keys(&[if codex { "Left" } else { "Up" }]).await?; }
-            frame = self.selection(&frame, expected).await?;
+            let next = if codex && index == 0 { std::mem::take(&mut first) }
+                else { self.move_and_capture(if codex { "Left" } else { "Up" }).await? };
+            frame = self.selection(&frame, expected, next).await?;
         }
         let target = steps.last().unwrap();
         if self.point.agent == AgentKind::Claude { self.claude_confirm(target).await?; }
@@ -142,13 +165,17 @@ impl Picker<'_> {
 
     fn steps(&self) -> HubResult<Vec<String>> {
         let p = self.point;
-        watchers().get(self.id, self.pane).rewind_inputs(&p.session_id, &p.message, &p.ts)
-            .ok_or_else(|| http(409, "Cannot identify the selected prompt in the current conversation."))
+        watchers().get(self.id, self.pane).rewind_inputs(&p.session_id, &p.message, &p.ts, p.tail.as_ref())
+            .ok_or_else(|| http(409, "The conversation has changed. Review the latest messages before rewinding."))
     }
 
     async fn run(&self) -> HubResult<()> {
         let p = self.point;
-        let result = check_fork(self.id, self.pane, p.clone()).await?;
+        self.steps()?;
+        let (result, first_screen) = futures_util::future::join(
+            check_fork(self.id, self.pane, p.clone()), current_screen(self.id, self.pane)
+        ).await;
+        let result = result?;
         if result["canRewind"] != true {
             return Err(http(409, "Cannot rewind to this message. Select the first saved input of a turn."));
         }
@@ -160,7 +187,7 @@ impl Picker<'_> {
             Some(watcher.rewind_branch().ok_or_else(|| http(409, "Wait for Claude history to load."))?)
         } else { None };
         let ready = |s: &ScreenState| !s.working && s.prompt.is_none() && s.dialog.is_none() && s.input_visible == Some(true);
-        let s = current_screen(self.id, self.pane).await?;
+        let s = first_screen?;
         if !ready(&s) { return Err(http(409, "Wait for an idle input box before rewinding.")); }
         if let Some(d) = s.draft.as_deref().filter(|d| !d.is_empty()) {
             self.verify()?;
@@ -186,7 +213,7 @@ impl Picker<'_> {
                     // Claude's log may retain the old tail until the next send.
                     // The verified UUID disambiguates even identical prompt text.
                     branch::save_selection(&inyon_protocol::chat_key(self.id, self.pane), path, process, p.message.clone(), offset);
-                    watchers().reload(self.id, self.pane)?;
+                    // transition::refresh reloads the verified selection once.
                 }
                 return Ok(());
             }
@@ -199,6 +226,7 @@ pub async fn rewind_message(host_id: &str, pane_id: &str, point: ForkPoint) -> H
     if point.edit.is_some() || point.after_reply || !point.also.is_empty() || !point.input_indices.is_empty() {
         return Err(http(400, "Choose one saved user input."));
     }
+    let _guard = message_guard::acquire(host_id, pane_id)?;
     let (host, found) = agent_pane(host_id, pane_id)?;
     let pid = found.pane.agent.as_ref().filter(|a| a.state == AgentState::Idle)
         .ok_or_else(|| http(409, "Wait for the session to become idle."))?.pid;
@@ -212,7 +240,7 @@ pub async fn rewind_message(host_id: &str, pane_id: &str, point: ForkPoint) -> H
     nudge(host_id, pane_id);
     result?;
     let refreshed = super::super::transition::refresh(host_id, pane_id, super::super::transition::RefreshOptions {
-        agent: Some(point.agent), rewound: true, ..Default::default()
+        agent: Some(point.agent), session: Some(point.session_id.clone()), rewound: true, ..Default::default()
     }).await?;
     if let inyon_protocol::ServerMsg::ChatReset { items, .. } = refreshed.reset {
         if items.iter().any(|i| matches!(i, inyon_protocol::ChatItem::User { uuid, ts, .. }

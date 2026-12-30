@@ -6,7 +6,7 @@ import { NoChunkedUploads, retryable, uploadChunked, UploadError, type Uploaded 
 import type { DevinSession, DevinUpdate } from './devin.ts'
 import type { RefreshOptions, RefreshedConversation } from './clearConversation.ts'
 
-type ForkPoint = { agent: AgentKind; sessionId: string; message: string; ts: string; afterReply?: boolean }
+type ForkPoint = { tail?: [string, string]; agent: AgentKind; sessionId: string; message: string; ts: string; afterReply?: boolean }
 // Retries join the existing Hub action. Generate the ID once per user gesture,
 // outside the retry callback, even if the response was lost after completion.
 function messageAction<T>(path: string, point: ForkPoint & { edit?: string }) {
@@ -87,7 +87,13 @@ async function request<T>(method: string, url: string, body?: unknown, timeoutMs
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
   }))
-  const data = await res.json().catch(() => ({}))
+  const data = await res.json().catch(() => {
+    // A connection can also drop after the HTTP 200 headers. Only these
+    // mutations have action receipts and can safely rejoin a missing result.
+    if (res.ok && method === 'POST' && /\/(fork-before|rewind)$/.test(url) && body && typeof body === 'object' && 'requestId' in body)
+      throw new ApiError(0, 'The response was interrupted. Check the conversation before trying again.')
+    return {}
+  })
   if (!res.ok) {
     // a paired hub refusing the phone's token doesn't sign this app out
     if (res.status === 401 && !url.endsWith('/login') && !hubTarget(new URL(url, location.href))) window.dispatchEvent(new Event('inyon:signed-out'))

@@ -51,8 +51,17 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
     let deadline = now_ms() + 90_000;
     let mut stable = 0;
     let fast = (options.fresh_fork || options.rewound) && options.agent.is_some() && !options.stopped && !options.read_only;
-    let mut previous: Option<(AgentKind, u32, Option<String>)> = None;
     let mut reloaded = false;
+    let mut previous: Option<(AgentKind, u32, Option<String>)> = None;
+    // A verified native rewind already sampled the restored composer. Start
+    // reading the truncated history while the next screen is being captured.
+    if options.rewound && fast && options.session.is_some() && registry().pane_agent(host,pane).is_some_and(|a|
+        Some(a.kind) == options.agent && a.session_id == options.session && a.transcript_path.is_some()) {
+        watchers().reload(host,pane)?;
+        reloaded = true;
+        previous = registry().pane_agent(host,pane).map(|a| (a.kind,a.pid,a.session_id));
+        stable = 1;
+    }
     while now_ms() < deadline {
         let cycle = now_ms();
         // Claude publishes its current conversation in a PID record validated
@@ -76,17 +85,19 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
                     && (a.kind, a.pid, a.session_id) == *identity
             })
         });
-        if !confirmed && !identified {
+        let mapped_child = fast && options.fresh_fork && options.session.is_some() &&
+            registry().pane_agent(host, pane).is_some_and(|a| Some(a.kind)==options.agent && a.session_id==options.session);
+        if !confirmed && !identified && !mapped_child {
             if fast {
                 // A whole-host poll may have a slow tail even after this
                 // pane has been published. Wait only for our own identity.
                 registry().refresh(host, 0);
-                let until = now_ms() + 900;
+                let until = now_ms() + 1500;
                 while now_ms() < until {
                     if registry().pane_agent(host, pane).is_some_and(|a| {
                         Some(a.kind) == options.agent && options.session.as_ref().is_none_or(|id| a.session_id.as_ref() == Some(id))
                     }) { break; }
-                    sleep(60).await;
+                    sleep(40).await;
                 }
             } else { registry().refresh_one(host, 6000).await; }
         }
@@ -145,7 +156,19 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
                 let fresh = watchers().get(host, pane);
                 fresh.sync();
                 let readable = agent.and_then(|a| a.transcript_path.as_deref()).is_none_or(|p| p.is_empty() || p.starts_with("codex-side:")) || fresh.following();
-                if let Some(reset) = fresh.snapshot().filter(|_| readable || stopped) {
+                if fast && !stopped && !readable {
+                    // Transcript arrival is asynchronous. Do not capture and parse
+                    // the terminal repeatedly while the initial read is pending.
+                    let until = now_ms() + 900;
+                    while now_ms() < until && !fresh.following() { sleep(30).await; }
+                }
+                if fast && !registry().pane_agent(host,pane).is_some_and(|a|
+                    Some((a.kind,a.pid,a.session_id)) == identity) {
+                    stable = 0;
+                    previous = None;
+                    continue;
+                }
+                if let Some(reset) = fresh.snapshot().filter(|_| readable || stopped || (fast && fresh.following())) {
                     let draft = if screen.input_visible == Some(true) && screen.draft_clipped.is_none() {
                         Some(Draft { text: screen.draft.clone().unwrap_or_default(), source: DraftSource::Terminal, at: now_ms() as f64, mirrored: screen.draft.clone() })
                     } else { get_draft(&inyon_protocol::chat_key(host, pane)) };
