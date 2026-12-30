@@ -34,10 +34,11 @@ class MessageForkTests(unittest.TestCase):
             data = dict(kind='codex', sessionId=source, transcript=str(path), ts='stamp')
             before = path.read_bytes()
             funcs['client'] = lambda *_: self.fail('preflight started a process')
-            self.assertEqual(funcs['check'](dict(data, message='next')), {'canFork': True})
+            self.assertEqual(funcs['check'](dict(data, message='next')), {'canFork': True, 'canRewind': True})
             batch = funcs['check'](dict(data, message='first', inputIndices=[0, 1, 2],
                                         also=[['steer', 'stamp'], ['next', 'stamp']]))
             self.assertEqual(batch['available'], [True, False, True])
+            self.assertEqual(batch['rewindable'], [True, False, True])
             blocked = funcs['check'](dict(data, message='steer'))
             self.assertFalse(blocked['canFork'])
             self.assertIn('first input', blocked['reason'])
@@ -63,9 +64,17 @@ class MessageForkTests(unittest.TestCase):
             self.assertIsNone(funcs['resolve'](data))
             seen = []
             funcs['main'] = lambda data: seen.append(data['upToMessageId'])
-            selected = dict(data, message='2')
+            selected = dict(data, message='2', ts='')
             funcs['sdk_runtime'] = lambda: None
-            self.assertEqual(funcs['check'](selected), {'canFork': True})
+            self.assertEqual(funcs['check'](selected), {'canFork': True, 'canRewind': True})
+            def missing_sdk():
+                raise ValueError('SDK unavailable')
+            funcs['sdk_runtime'] = missing_sdk
+            self.assertTrue(funcs['check'](selected)['canRewind'])
+            self.assertFalse(funcs['check'](selected)['canFork'])
+            self.assertFalse(funcs['check'](dict(selected, ts='stale'))['canRewind'])
+            self.assertEqual(funcs['check'](dict(selected, inputIndices=[0]))['rewindable'], [True])
+            funcs['sdk_runtime'] = lambda: None
             self.assertEqual(seen, [])
             with self.assertRaises(SystemExit):
                 funcs['claude'](selected, funcs['resolve'](selected))
@@ -126,7 +135,7 @@ class MessageForkTests(unittest.TestCase):
                              {'available': [True, False, False, False]})
             self.assertEqual(funcs['resolve'](data), 'a')
             self.assertEqual(funcs['check'](dict(data, inputIndices=[1,2], also=[['u','start'], ['gone','start']])),
-                             {'available': [True, True, False]})
+                             {'available': [True, True, False], 'rewindable': [False, True, False]})
 
     def test_agy_reply_needs_done_and_matching_native_identity(self):
         funcs = helpers('../agents/antigravity_timing.py')

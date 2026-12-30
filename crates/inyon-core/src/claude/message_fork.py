@@ -203,6 +203,7 @@ def claude_point(data):
                 continue
             row = json.loads(line)
             if row.get("uuid") == message and row.get("type") == "user":
+                require(row.get("timestamp", "") == data.get("ts", ""))
                 return claude_parent(row, branch["known"])
     raise ValueError("Cannot find the selected Claude prompt.")
 
@@ -307,7 +308,7 @@ def agy(data, point):
     return new
 
 
-def fork_points(data, keys, inputs):
+def fork_points(data, keys, inputs, rewinds=None):
     # One host-side read for a viewport of buttons. Re-run for the exact
     # selected identity on click, even if the UI already checked this point.
     points = dict.fromkeys(keys)
@@ -343,7 +344,10 @@ def fork_points(data, keys, inputs):
                     key = (uid, row.get("timestamp", ""))
                     if key in inputs:
                         try:
-                            inputs[key] = claude_parent(row, known) is None or sdk
+                            first = claude_parent(row, known) is None
+                            if rewinds is not None:
+                                rewinds.add(key)  # The native picker does not require the fork SDK.
+                            inputs[key] = first or sdk
                         except ValueError:
                             inputs[key] = False
                     wanted.discard(uid)
@@ -391,15 +395,21 @@ def check(data):
         keys = [(data["message"], data["ts"])] + [tuple(k) for k in data.get("also", [])]
         before = set(data.get("inputIndices", []))
         inputs = {keys[i]: None for i in before}
-        points = fork_points(data, [k for i,k in enumerate(keys) if i not in before], inputs)
-        return {"available": [bool(inputs[k]) if i in before else points[k] is not None for i,k in enumerate(keys)]}
+        rewinds = set()
+        points = fork_points(data, [k for i,k in enumerate(keys) if i not in before], inputs, rewinds)
+        result = {"available": [bool(inputs[k]) if i in before else points[k] is not None for i,k in enumerate(keys)]}
+        if before:
+            result["rewindable"] = [i in before and (bool(inputs[k]) or k in rewinds) for i,k in enumerate(keys)]
+        return result
+    rewind = False
     try:
         point = resolve(data)
+        rewind = True
         if data["kind"] == "claude" and point is not None:
             sdk_runtime()
-        return {"canFork": True}
+        return {"canFork": True, "canRewind": True}
     except ValueError as error:
-        return {"canFork": False, "reason": str(error)[:160]}
+        return {"canFork": False, "canRewind": rewind, "reason": str(error)[:160]}
 
 
 if __name__ == "__main__":

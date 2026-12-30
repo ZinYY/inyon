@@ -23,7 +23,7 @@ import { ChatHost } from './agent.ts'
 import { ReplyFont } from './copy.tsx'
 import { PromptCard } from './PromptCard.tsx'
 import { ChatJobs } from './Tools.tsx'
-import { Composer, seedForkDraft } from './Composer.tsx'
+import { Composer, restoreRewindDraft, seedForkDraft } from './Composer.tsx'
 import { FailedScreen } from './FailedScreen.tsx'
 import { HeldBubble } from './HeldBubble.tsx'
 import { ScheduledBubble } from './ScheduledBubble.tsx'
@@ -359,10 +359,12 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     return () => { visible.current = false }
   }, [key])
   const source = chat?.info?.sessionId
-  const fork = useCallback(async (item: UserItem | ReplyPoint) => {
+  const fork = useCallback(async (item: UserItem | ReplyPoint, edit?: string) => {
     if (!source || !agent || !onFork || !visible.current || isClearing(host, pane)) return
     const after = !('kind' in item)
-    const confirmed = await confirmAction({
+    if (edit !== undefined && (after || !edit.trim())) return
+    // Inline Submit is itself explicit confirmation to fork and send.
+    const confirmed = edit !== undefined || await confirmAction({
       title: after ? 'Fork after this reply?' : 'Fork before this message?',
       body: after
         ? 'The new session will include this reply. If there is a next message, it will be an unsent draft.'
@@ -381,17 +383,20 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     }
     const next = current.items.find((i, at): i is UserItem => at >= index && i.kind === 'user' && !i.shell)
     const draft = next?.text ?? ''
-    const options: RefreshOptions = { agent, allowPrompt: true }
-    await changeConversation(host, pane, 'Forking conversation', async () => {
+    const options: RefreshOptions = { agent, allowPrompt: true, freshFork: true, ...(edit !== undefined && { allowWorking: true }) }
+    let sendError: string | undefined
+    return changeConversation(host, pane, edit === undefined ? 'Forking conversation' : 'Forking and sending edited message', async () => {
       const target = await api.forkBefore(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts,
-        ...(after && { afterReply: true }) })
+        ...(after && { afterReply: true }), ...(edit !== undefined && { edit }) })
       if (!target.pane || target.pane === pane || target.sessionId === source) throw new Error('Could not verify the new session.')
+      sendError = target.sendError
       if (target.sessionId) options.session = target.sessionId
       return target
     }, options, {
       messageFork: true,
       onReady: (target) => {
-        seedForkDraft(chatKey(host, target), draft)
+        if (edit === undefined || sendError) seedForkDraft(chatKey(host, target), edit ?? draft)
+        if (sendError) toast({ title: 'Fork created. Check delivery before resending.', body: sendError, tone: 'error' })
         if (visible.current) onFork(target)
       },
     })
@@ -411,16 +416,32 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     }
   }, [buttonActions, source, waiting, agent, fork, host, pane])
 
-  const rewind = useCallback(async (text: string) => {
-    const short = text.length > 60 ? `${text.slice(0, 60)}…` : text
-    if (!(await confirmAction({ title: 'Rewind the conversation?', body: `Codex forgets "${short}" and everything after it.`, yes: 'Rewind', danger: true }))) return
-    try {
-      if (!await changeConversation(host, pane, 'Rewinding conversation', () => api.rewind(host, pane, text), { agent: 'codex' })) return
-      toast({ title: 'Conversation rewound', tone: 'success' })
-    } catch (e) {
-      toast({ title: 'Could not rewind', body: (e as Error).message, tone: 'error' })
+  const rewind = useCallback(async (item: UserItem) => {
+    if (!agent || !source || !visible.current || isClearing(host, pane)) return
+    const confirmed = await confirmAction({
+      title: 'Rewind to here?',
+      body: 'This message and everything after it will be removed from this conversation. Its full text will replace your draft without sending it. Files will stay unchanged.',
+      yes: 'Rewind', danger: true,
+    })
+    if (!confirmed || !visible.current || isClearing(host, pane)) return
+    const current = useStore.getState().chats[key]
+    if (current?.info?.sessionId !== source || current.screen?.working || current.screen?.prompt || current.screen?.dialog ||
+        !current.items.some(i => i.kind === 'user' && i.uuid === item.uuid && i.ts === item.ts && i.text === item.text)) {
+      toast({ title: 'The conversation changed. Please select the message again.', tone: 'error' })
+      return
     }
-  }, [host, pane])
+    let restored = false
+    await changeConversation(host, pane, 'Rewinding conversation', async () => {
+      await api.rewind(host, pane, { agent, sessionId: source, message: item.uuid, ts: item.ts })
+      restored = true
+    }, { agent, rewound: true }, {
+      onReady: () => {
+        if (!restored) return
+        restoreRewindDraft(key, item.text)
+        toast({ title: 'Conversation rewound', tone: 'success' })
+      },
+    })
+  }, [host, pane, agent, source, key])
 
   const lastOpen = (() => {
     const last = rows[rows.length - 1]
@@ -472,7 +493,7 @@ export function ChatView({ host, pane, agent, onTerminal, onFork, controls, ultr
     <ChatAgent.Provider value={agent}>
     <ChatHost.Provider value={host}>
     <ChatFork.Provider value={forkActions}>
-    <ChatRewind.Provider value={agent === 'codex' && running && !working && !waiting ? rewind : undefined}>
+    <ChatRewind.Provider value={buttonActions && !working && !waiting && !prompt && !screen?.dialog && !textQuestion ? rewind : undefined}>
     <ChatJobs.Provider value={jobs}>
       <ReplyFont.Provider value={font}>
         <div className="flex min-h-0 flex-1 flex-col">

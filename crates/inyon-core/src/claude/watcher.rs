@@ -529,6 +529,47 @@ impl ChatWatcher {
             st.meta.custom_title.clone().filter(|s| !s.is_empty()).or_else(|| st.meta.title.clone().filter(|s| !s.is_empty())))
     }
 
+    pub(super) fn rewind_candidates(&self, session: &str, keys: &[(&str, &str)]) -> Vec<bool> {
+        let st = self.st.borrow();
+        let mut allowed = vec![false; keys.len()];
+        if !st.ready || st.behind.is_some() || st.info.session_id.as_deref() != Some(session) { return allowed; }
+        for item in st.items.iter().rev() {
+            if let ChatItem::User { uuid, ts, text, shell, images, .. } = item {
+                if *shell == Some(true) { continue; }
+                if text.trim().is_empty() || *images != 0 { break; }
+                for (i, key) in keys.iter().enumerate() {
+                    if *key == (uuid.as_str(), ts.as_str()) { allowed[i] = true; }
+                }
+            }
+        }
+        allowed
+    }
+
+    /// Only the user prompts between the live tail and the requested boundary.
+    /// Do not copy assistant/tool payloads into navigation state.
+    pub(super) fn rewind_inputs(&self, session: &str, message: &str, stamp: &str) -> Option<Vec<String>> {
+        let st = self.st.borrow();
+        if !st.ready || st.behind.is_some() || st.info.session_id.as_deref() != Some(session) { return None; }
+        let mut steps = Vec::new();
+        for item in st.items.iter().rev() {
+            if let ChatItem::User { uuid, ts, text, shell, images, .. } = item {
+                if *shell == Some(true) { continue; }
+                if text.trim().is_empty() || *images != 0 { return None; }
+                if uuid == message && ts == stamp {
+                    steps.push(text.clone());
+                    return Some(steps);
+                }
+                steps.push(text.trim_start().chars().take(256).collect());
+            }
+        }
+        None
+    }
+
+    pub(super) fn rewind_branch(&self) -> Option<(String, String, u64)> {
+        let st = self.st.borrow();
+        Some((st.transcript.clone()?, st.proc.clone()?, st.reader.as_ref()?.offset))
+    }
+
     pub fn claude_rewind_selection(&self) -> Option<super::branch::Selection> {
         let st = self.st.borrow();
         super::branch::selection(&self.key, st.transcript.as_deref()?, st.proc.as_deref(), st.claude_start)

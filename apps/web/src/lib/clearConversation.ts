@@ -14,6 +14,8 @@ export interface RefreshOptions {
   allowWorking?: boolean
   allowPrompt?: boolean
   readOnly?: boolean
+  freshFork?: boolean
+  rewound?: boolean
 }
 export interface RefreshedConversation {
   reset: Extract<ServerMsg, { t: 'chat.reset' }>

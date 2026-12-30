@@ -1028,8 +1028,13 @@ pub fn add(routes: &mut Routes) {
             M::POST,
             h(|mut r| async move {
                 let b = r.body().await?;
-                let text = as_str(field(&b, "text")?);
-                actions::codex_rewind(&id(&r), &pane(&r), text.as_deref()).await?;
+                if b.get("message").is_some() || b.get("sessionId").is_some() || b.get("agent").is_some() {
+                    let point = serde_json::from_value(b).map_err(|_| http(400, "Invalid rewind point"))?;
+                    actions::rewind_message(&id(&r), &pane(&r), point).await?;
+                } else {
+                    let text = as_str(field(&b, "text")?);
+                    actions::codex_rewind(&id(&r), &pane(&r), text.as_deref()).await?;
+                }
                 Ok(ok())
             }),
         )],

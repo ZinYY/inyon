@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { GitFork, Loader2, RefreshCw } from 'lucide-react'
+import { GitFork, Loader2, RefreshCw, RotateCcw, Pencil } from 'lucide-react'
 import type { AgentKind } from '@inyon/protocol'
 import type { UserItem } from '../../lib/chat.ts'
 import { api } from '../../lib/api.ts'
 
 export type ReplyPoint = { uuid: string; ts: string }
 type MessagePoint = UserItem | ReplyPoint
-type Entry = { point: MessagePoint; show: (allowed: boolean | null) => void }
+type Entry = { point: MessagePoint; show: (allowed: boolean | null, rewindable?: boolean) => void }
 
 // One observer per conversation. Batch only nearby footers, including those
 // revealed by paging back. Don't send the reply body or draft to the server.
@@ -27,13 +27,13 @@ export function forkChecks(host: string, pane: string, agent: AgentKind, session
     for (const entry of batch) pending.delete(entry)
     try {
       const [first, ...rest] = batch
-      const { available } = await api.checkForks(host, pane, {
+      const { available, rewindable } = await api.checkForks(host, pane, {
         agent, sessionId, message: first.point.uuid, ts: first.point.ts,
         afterReply: !('kind' in first.point),
         inputIndices: batch.flatMap(({ point }, index) => 'kind' in point ? [index] : []),
         also: rest.map(({ point }) => [point.uuid, point.ts]),
       })
-      batch.forEach((entry, i) => entry.show(typeof available?.[i] === 'boolean' ? available[i] : null))
+      batch.forEach((entry, i) => entry.show(typeof available?.[i] === 'boolean' ? available[i] : null, rewindable?.[i]))
     } catch {
       for (const entry of batch) entry.show(null)
     } finally {
@@ -73,12 +73,23 @@ export function forkChecks(host: string, pane: string, agent: AgentKind, session
 
 export type ForkButtonActions = {
   observe: ReturnType<typeof forkChecks>
-  run: (point: MessagePoint) => void
+  run: (point: MessagePoint, edit?: string) => void | Promise<boolean | undefined>
 }
 
-export function ForkButton({ point, actions }: { point: MessagePoint; actions?: ForkButtonActions }) {
+export function ActionIcon({ disabled, icon: Icon }: { disabled: boolean; icon: typeof Pencil }) {
+  return (
+    <span className="relative inline-flex size-4">
+      <Icon className="size-4" />
+      {disabled && <span aria-hidden className="absolute left-1/2 top-1/2 h-[2px] w-[19px] -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-full bg-current" />}
+    </span>
+  )
+}
+
+export function ForkButton({ point, actions, rewind, edit }: {
+  point: MessagePoint; actions?: ForkButtonActions; rewind?: (item: UserItem) => void; edit?: () => void
+}) {
   const ref = useRef<HTMLButtonElement>(null)
-  const [check, setCheck] = useState<{ owner: ForkButtonActions; allowed: boolean | null }>()
+  const [check, setCheck] = useState<{ owner: ForkButtonActions; allowed: boolean | null; rewindable?: boolean }>()
   const allowed = actions && check?.owner === actions ? check.allowed : undefined
   useEffect(() => {
     if (!actions) {
@@ -92,13 +103,13 @@ export function ForkButton({ point, actions }: { point: MessagePoint; actions?: 
     let stop: (() => void) | undefined
     const delays = [600, 2000]
     const watch = () => {
-      stop = actions.observe(button, point, value => {
+      stop = actions.observe(button, point, (value, rewindable) => {
         if (!active) return
         stop?.()
         // A failed request is not a negative eligibility decision. Rejoin the
         // viewport batch for each retry; never retry the fork itself.
         if (value === null && delays.length) timer = setTimeout(watch, delays.shift())
-        else setCheck({ owner: actions, allowed: value })
+        else setCheck({ owner: actions, allowed: value, rewindable })
       })
     }
     watch()
@@ -109,20 +120,37 @@ export function ForkButton({ point, actions }: { point: MessagePoint; actions?: 
   const label = retry ? 'Retry fork check' : checking ? 'Checking fork…' : 'kind' in point
     ? (allowed ? 'Fork before this message' : 'Cannot fork this message')
     : (allowed ? 'Fork after this reply' : 'Cannot fork this reply')
-  return (
+  const canRewind = !!rewind && !!actions && check?.owner === actions && check.rewindable === true
+  const rewindLabel = checking && rewind ? 'Checking rewind…' : canRewind ? 'Rewind to here' : 'Cannot rewind this message'
+  const editLabel = checking ? 'Checking edit…' : allowed ? 'Edit message' : 'Cannot edit this message'
+  const style = 'inline-flex items-center justify-center rounded-md px-1.5 py-1 text-fg-3 enabled:hover:bg-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-50'
+  return (<>
+    {edit && (
+      <button type="button" title={editLabel} aria-label={editLabel} disabled={!allowed} className={style}
+        onClick={(event) => { event.stopPropagation(); if (allowed) edit() }}>
+        {checking ? <Loader2 className="size-4 animate-spin" /> : <ActionIcon icon={Pencil} disabled={!allowed} />}
+      </button>
+    )}
     <button type="button" ref={ref} title={label} aria-label={label} disabled={!allowed && !retry}
-      className="inline-flex items-center justify-center rounded-md px-1.5 py-1 text-fg-3 enabled:hover:bg-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-50"
+      className={style}
       onClick={(event) => {
         event.stopPropagation()
         if (retry) setCheck(undefined)
         else if (allowed) actions?.run(point)
       }}>
       {retry ? <RefreshCw className="size-4" /> : checking ? <Loader2 className="size-4 animate-spin" /> : (
-        <span className="relative size-4">
-          <GitFork className="size-4" />
-          {!allowed && <span aria-hidden className="absolute left-1/2 top-1/2 h-[2px] w-[19px] -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-full bg-current" />}
-        </span>
+        <ActionIcon icon={GitFork} disabled={!allowed} />
       )}
     </button>
-  )
+    {'kind' in point && (
+      <button type="button" title={rewindLabel} aria-label={rewindLabel} disabled={!canRewind}
+        className={style}
+        onClick={(event) => {
+          event.stopPropagation()
+          if (canRewind) rewind(point)
+        }}>
+        {checking && rewind ? <Loader2 className="size-4 animate-spin" /> : <ActionIcon icon={RotateCcw} disabled={!canRewind} />}
+      </button>
+    )}
+  </>)
 }

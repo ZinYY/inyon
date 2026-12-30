@@ -117,7 +117,7 @@ describe('ChatView', () => {
         disconnect() {}
         unobserve() {}
       } as unknown as typeof IntersectionObserver
-      const checks = spyOn(api, 'checkForks').mockResolvedValue({ available: [true, false, false, true, true, true] })
+      const checks = spyOn(api, 'checkForks').mockResolvedValue({ available: [true, false, false, true, true, true], rewindable: [true, false, false, false, true, false] })
       const fork = spyOn(api, 'forkBefore').mockResolvedValue({ pane: target, sessionId: 'child' })
       const refresh = spyOn(api, 'refreshConversation').mockResolvedValue({
         reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: 'child' }), items: source.slice(0, last || arriving ? 9 : 6), hasMore: false },
@@ -143,8 +143,10 @@ describe('ChatView', () => {
         const button = input ? screen.getAllByRole('button', { name: 'Fork before this message' })[1]
           : screen.getAllByRole('button', { name: 'Fork after this reply' })[Number(last || arriving)]
         if (input) {
-          expect(button.previousElementSibling?.tagName).toBe('SPAN')
-          expect(button.nextElementSibling?.getAttribute('aria-label')).toBe('Copy')
+          expect(button.previousElementSibling?.getAttribute('aria-label')).toBe('Edit message')
+          expect(button.previousElementSibling?.previousElementSibling?.tagName).toBe('SPAN')
+          expect(button.nextElementSibling?.getAttribute('aria-label')).toBe('Rewind to here')
+          expect(button.nextElementSibling?.nextElementSibling?.getAttribute('aria-label')).toBe('Copy')
         }
         fireEvent.click(button)
         expect(screen.getByText(input ? 'Fork before this message?' : 'Fork after this reply?')).toBeTruthy()
@@ -171,6 +173,60 @@ describe('ChatView', () => {
         await flush()
         expect(view.container.querySelector('textarea')?.value).toBe(last ? '' : draft)
       } finally { globalThis.IntersectionObserver = originalObserver; checks.mockRestore(); fork.mockRestore(); refresh.mockRestore() }
+    })
+
+    for (const mode of ['edit', 'rewind']) test(`${agent} ${mode} cancels safely then targets the selected duplicate prompt`, async () => {
+      const original = '  A San Diego beach?\n'.repeat(80) + '  Please keep it short.  '
+      const edit = '  What about San Diego parks?\nOne name, please.  '
+      const source = [item.user(original), item.text('La Jolla Shores'), item.end(), item.user(original), item.text('Coronado Beach'), item.end()]
+      const selected = source[3]
+      const machine = agentPane('%1', agent, { agent: { kind: agent, pid: 1, state: 'idle', sessionId: 'current' } })
+      useStore.setState({ connected: true, hosts: [host('box', { panes: [machine] })] })
+      const go = mock((_pane: string) => {})
+      const check = spyOn(api, 'checkFork').mockResolvedValue({ canFork: true, canRewind: true })
+      const fork = spyOn(api, 'forkBefore').mockResolvedValue({ pane: '%91', sessionId: 'child' })
+      const rewind = spyOn(api, 'rewind').mockResolvedValue({})
+      const send = spyOn(api, 'send').mockResolvedValue({})
+      const target = mode === 'edit' ? '%91' : '%1'
+      const refresh = spyOn(api, 'refreshConversation').mockResolvedValue({
+        reset: { t: 'chat.reset', key: 'box:' + target, info: chatInfo({ agent, paneId: target, sessionId: mode === 'edit' ? 'child' : 'current' }), items: source.slice(0,3), hasMore: false },
+        screen: { working: false, width: 80 }, draft: { text: '[Pasted text #1]', at: 42, source: 'terminal' },
+      })
+      const view = render(<><ChatView host="box" pane="%1" agent={agent} onTerminal={() => {}} onFork={go} /><ContextMenuHost /><ConfirmHost /></>)
+      try {
+        load(source, chatInfo({ sessionId: 'current', agent }))
+        await flush()
+        for (const cancel of [true, false]) {
+          fireEvent.contextMenu(screen.getAllByText('Show more')[1].parentElement!)
+          await flush()
+          expect(screen.getAllByRole('menuitem').map(b => b.textContent)).toEqual(['Copy','Edit','Fork','Rewind'])
+          fireEvent.click(screen.getByRole('menuitem', { name: mode === 'edit' ? 'Edit' : 'Rewind' }))
+          await flush()
+          if (mode === 'edit') {
+            const editor = screen.getByRole('textbox', { name: 'Edit message' }) as HTMLTextAreaElement
+            expect(editor.value).toBe(original)
+            fireEvent.change(editor, { target: { value: edit } })
+          } else expect(screen.getByText('Rewind to here?')).toBeTruthy()
+          expect(rewind).not.toHaveBeenCalled()
+          expect(fork).not.toHaveBeenCalled()
+          fireEvent.click(screen.getByRole('button', { name: cancel ? 'Cancel' : mode === 'edit' ? 'Submit' : 'Rewind' }))
+          await flush()
+        }
+        const point = { agent, sessionId: 'current', message: selected.uuid, ts: selected.ts }
+        if (mode === 'edit') {
+          expect(fork).toHaveBeenCalledTimes(1)
+          expect(fork).toHaveBeenCalledWith('box', '%1', { ...point, edit })
+          expect(go).toHaveBeenCalledWith(target)
+          expect(useStore.getState().chats['box:%1'].items).toEqual(source)
+        } else {
+          expect(rewind).toHaveBeenCalledTimes(1)
+          expect(rewind).toHaveBeenCalledWith('box', '%1', point)
+          expect(useStore.getState().chats['box:%1'].items).toEqual(source.slice(0,3))
+          expect(view.container.querySelector('textarea')?.value).toBe(original)
+          fireEvent.change(view.container.querySelector('textarea')!, { target: { value: '' } })
+        }
+        expect(send).not.toHaveBeenCalled()
+      } finally { check.mockRestore(); fork.mockRestore(); refresh.mockRestore(); rewind.mockRestore(); send.mockRestore() }
     })
 
     test(`fork a folded ${agent} input into an independent unsent draft`, async () => {
@@ -200,7 +256,7 @@ describe('ChatView', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Fork' }))
         await flush()
         expect(fork).toHaveBeenCalledWith('box', '%1', { agent, sessionId: 'current', message: prompt.uuid, ts: prompt.ts })
-        expect(refresh).toHaveBeenCalledWith('box', target, { agent, allowPrompt: true, session: 'child' })
+        expect(refresh).toHaveBeenCalledWith('box', target, { agent, allowPrompt: true, session: 'child', freshFork: true })
         expect(go).toHaveBeenCalledWith(target)
         expect(useStore.getState().chats['box:%1'].items).toEqual([prompt])
         view.rerender(renderPane(target))
@@ -267,7 +323,7 @@ describe('ChatView', () => {
       expect(check).not.toHaveBeenCalled()
       fireEvent.contextMenu(one)
       const disabled = (name: RegExp) => screen.getByRole('menuitem', { name }) as HTMLButtonElement
-      expect(disabled(/Checking/).disabled).toBe(true)
+      for (const name of [/Checking fork/, /Checking edit/, /Checking rewind/]) expect(disabled(name).disabled).toBe(true)
       expect(disabled(/^Copy$/).disabled).toBe(false)
       fireEvent.keyDown(window, { key: 'Escape' })
       fireEvent.contextMenu(two)
@@ -276,6 +332,10 @@ describe('ChatView', () => {
       resolve({ canFork: true })
       await flush()
       expect(disabled(/Cannot fork/).disabled).toBe(true)
+      for (const name of [/Cannot edit/, /Cannot rewind/]) {
+        expect(disabled(name).disabled).toBe(true)
+        expect(disabled(name).querySelector('.rotate-45')).toBeTruthy()
+      }
       expect(screen.getByText('First input only')).toBeTruthy()
       fireEvent.click(disabled(/Cannot fork/))
       expect(run).not.toHaveBeenCalled()

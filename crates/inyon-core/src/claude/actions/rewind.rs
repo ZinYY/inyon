@@ -1,0 +1,241 @@
+//! Message rewind drives only the CLI's chat-only picker. The displayed
+//! label is a cross-check, never the identity of a message (it can repeat).
+use super::*;
+use super::super::{branch, driving::is_driving, screen::unstyle};
+
+fn label_matches(label: &str, prompt: &str) -> bool {
+    let label = squash(label.trim_end_matches('…'));
+    let prompt = squash(prompt);
+    !label.is_empty() && !prompt.is_empty() && (prompt.starts_with(&label) || label.starts_with(&prompt))
+}
+
+fn picked(kind: AgentKind, lines: &[String]) -> Option<String> {
+    if kind == AgentKind::Codex { return codex_browsing(lines)?.selected; }
+    let text: Vec<_> = lines.iter().map(|l| unstyle(l).text).collect();
+    let (title, detail, marker, footer) = match kind {
+        AgentKind::Claude => ("Rewind", "Restore the code and/or conversation", "❯ ", "Enter to continue"),
+        AgentKind::Antigravity => ("Rewind Conversation (chat only)", "Workspace and artifact files are left untouched.", "> ", "enter Select"),
+        _ => return None,
+    };
+    let start = text.iter().rposition(|l| l.trim() == title)?;
+    let menu = &text[start + 1..];
+    let end = menu.iter().rposition(|l| l.contains(footer))?;
+    if !squash(&menu[..end].join("")).contains(&squash(detail)) { return None; }
+    let mut choices = menu[..end].iter().filter_map(|l| l.trim().strip_prefix(marker));
+    let label = choices.next()?;
+    choices.next().is_none().then(|| label.trim().to_owned())
+}
+
+// A file restore can precede "Restore conversation". Do not assume option 1.
+fn claude_choice(lines: &[String], prompt: &str) -> Option<i32> {
+    let text: Vec<_> = lines.iter().map(|l| unstyle(l).text).collect();
+    let start = text.iter().rposition(|l| l.contains("Confirm you want to restore"))?;
+    let menu = &text[start..];
+    let quote = menu.iter().find_map(|l| l.trim().strip_prefix('│').map(str::trim).filter(|s| !s.is_empty()))?;
+    if !label_matches(quote, prompt) { return None; }
+    let mut options = Vec::new();
+    for line in menu {
+        let line = line.trim();
+        let name = line.trim_start_matches('❯').trim();
+        if let Some((n, label)) = name.split_once(". ") {
+            if n.parse::<usize>().is_ok() { options.push((line.starts_with('❯'), label)); }
+        } else if line.starts_with('❯') && name == "Restore conversation" {
+            return Some(0);
+        }
+    }
+    let target = options.iter().position(|(_, label)| *label == "Restore conversation")?;
+    let current = options.iter().position(|(active, _)| *active)?;
+    Some(target as i32 - current as i32)
+}
+
+struct Picker<'a> {
+    host: Host,
+    id: &'a str,
+    pane: &'a str,
+    pid: u32,
+    point: &'a ForkPoint,
+    until: u64,
+}
+
+impl Picker<'_> {
+    fn verify(&self) -> HubResult<()> {
+        let a = registry().pane_agent(self.id, self.pane);
+        if !a.is_some_and(|a| a.pid == self.pid && a.kind == self.point.agent && a.codex_side != Some(true)
+            && a.session_id.as_deref() == Some(self.point.session_id.as_str())) {
+            return Err(http(409, "The active conversation changed. Refresh before rewinding."));
+        }
+        Ok(())
+    }
+
+    async fn keys(&self, keys: &[&str]) -> HubResult<()> {
+        self.verify()?;
+        send_keys(&self.host, self.pane, keys).await
+    }
+
+    async fn capture(&self) -> HubResult<Vec<String>> {
+        let mut caps = capture_panes(&self.host, &[self.pane.to_owned()]).await?;
+        caps.shift_remove(self.pane).ok_or_else(|| http(409, "The terminal is unavailable."))
+    }
+
+    async fn selection(&self, previous: &[String], expected: &str) -> HubResult<Vec<String>> {
+        for _ in 0..16 {
+            sleep(90).await;
+            let lines = self.capture().await?;
+            if lines != previous && picked(self.point.agent, &lines).is_some_and(|label| label_matches(&label, expected)) {
+                return Ok(lines);
+            }
+        }
+        Err(http(409, "Could not verify the selected prompt in the terminal. Rewind cancelled."))
+    }
+
+    async fn claude_confirm(&self, prompt: &str) -> HubResult<()> {
+        self.keys(&["Enter"]).await?;
+        let mut moved = false;
+        for _ in 0..24 {
+            sleep(100).await;
+            match claude_choice(&self.capture().await?, prompt) {
+                Some(0) => return Ok(()),
+                Some(n) if !moved && n.abs() <= 4 => {
+                    self.keys(&vec![if n > 0 { "Down" } else { "Up" }; n.unsigned_abs() as usize]).await?;
+                    moved = true;
+                }
+                _ => {}
+            }
+        }
+        Err(http(409, "Claude did not offer a verified conversation-only restore."))
+    }
+
+    async fn navigate(&self, steps: &[String]) -> HubResult<()> {
+        let codex = self.point.agent == AgentKind::Codex;
+        self.keys(&["Escape"]).await?;
+        sleep(125).await;
+        self.keys(&["Escape"]).await?;
+        let mut frame = if codex { Vec::new() } else { self.selection(&[], "(current)").await? };
+        // Count from the live tail. Repeated or wrapped labels cannot cause an
+        // early stop. Wait for the highlight to move before advancing again.
+        for (index, expected) in steps.iter().enumerate() {
+            if now_ms() >= self.until { return Err(http(409, "Rewind timed out before confirmation.")); }
+            if !codex || index > 0 { self.keys(&[if codex { "Left" } else { "Up" }]).await?; }
+            frame = self.selection(&frame, expected).await?;
+        }
+        let target = steps.last().unwrap();
+        if self.point.agent == AgentKind::Claude { self.claude_confirm(target).await?; }
+        let lines = self.capture().await?;
+        let verified = if self.point.agent == AgentKind::Claude {
+            claude_choice(&lines, target) == Some(0)
+        } else {
+            lines == frame && picked(self.point.agent, &lines).is_some_and(|label| label_matches(&label, target))
+        };
+        if !verified || self.steps()?.as_slice() != steps {
+            return Err(http(409, "The rewind selection changed. Please try again."));
+        }
+        Ok(())
+    }
+
+    fn steps(&self) -> HubResult<Vec<String>> {
+        let p = self.point;
+        watchers().get(self.id, self.pane).rewind_inputs(&p.session_id, &p.message, &p.ts)
+            .ok_or_else(|| http(409, "Cannot identify the selected prompt in the current conversation."))
+    }
+
+    async fn run(&self) -> HubResult<()> {
+        let p = self.point;
+        let result = check_fork(self.id, self.pane, p.clone()).await?;
+        if result["canRewind"] != true {
+            return Err(http(409, "Cannot rewind to this message. Select the first saved input of a turn."));
+        }
+        self.verify()?;
+        let steps = self.steps()?;
+        let target = steps.last().unwrap();
+        let watcher = watchers().get(self.id, self.pane);
+        let branch = if p.agent == AgentKind::Claude {
+            Some(watcher.rewind_branch().ok_or_else(|| http(409, "Wait for Claude history to load."))?)
+        } else { None };
+        let ready = |s: &ScreenState| !s.working && s.prompt.is_none() && s.dialog.is_none() && s.input_visible == Some(true);
+        let s = current_screen(self.id, self.pane).await?;
+        if !ready(&s) { return Err(http(409, "Wait for an idle input box before rewinding.")); }
+        if let Some(d) = s.draft.as_deref().filter(|d| !d.is_empty()) {
+            self.verify()?;
+            clear_input(self.id, self.pane, d).await?;
+            sleep(180).await;
+            let cleared = current_screen(self.id, self.pane).await?;
+            if !ready(&cleared) || nonempty(&cleared.draft) { return Err(http(409, "Please empty the terminal input first.")); }
+        }
+        if let Err(error) = self.navigate(&steps).await {
+            if let Ok(lines) = self.capture().await {
+                if picked(p.agent, &lines).is_some() || (p.agent == AgentKind::Claude && claude_choice(&lines, target).is_some()) {
+                    let _ = self.keys(&["Escape"]).await;
+                }
+            }
+            return Err(error);
+        }
+        self.keys(&["Enter"]).await?;
+        for _ in 0..32 {
+            sleep(150).await;
+            let screen = current_screen(self.id, self.pane).await?;
+            if ready(&screen) && input_shown(&screen, target, true) {
+                if let Some((path, process, offset)) = branch {
+                    // Claude's log may retain the old tail until the next send.
+                    // The verified UUID disambiguates even identical prompt text.
+                    branch::save_selection(&inyon_protocol::chat_key(self.id, self.pane), path, process, p.message.clone(), offset);
+                    watchers().reload(self.id, self.pane)?;
+                }
+                return Ok(());
+            }
+        }
+        Err(http(409, "The terminal did not confirm the restored prompt. Check it before retrying."))
+    }
+}
+
+pub async fn rewind_message(host_id: &str, pane_id: &str, point: ForkPoint) -> HubResult<()> {
+    if point.edit.is_some() || point.after_reply || !point.also.is_empty() || !point.input_indices.is_empty() {
+        return Err(http(400, "Choose one saved user input."));
+    }
+    let (host, found) = agent_pane(host_id, pane_id)?;
+    let pid = found.pane.agent.as_ref().filter(|a| a.state == AgentState::Idle)
+        .ok_or_else(|| http(409, "Wait for the session to become idle."))?.pid;
+    if is_driving(host_id, pane_id) { return Err(http(409, "Another terminal action is in progress.")); }
+    let stop = start_driving(host_id, pane_id);
+    let picker = Picker { host, id: host_id, pane: pane_id, pid, point: &point, until: now_ms() + 45_000 };
+    let result = picker.run().await;
+    stop();
+    nudge(host_id, pane_id);
+    result
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agy_accepts_only_conversation_only_rewind() {
+        let mut lines = ["Rewind Conversation (chat only)", "Workspace and artifact files are left untouched.",
+            "> San Diego?", "Keyboard: ↑/↓ Navigate  enter Select  esc Cancel"].map(str::to_owned);
+        assert_eq!(picked(AgentKind::Antigravity, &lines).as_deref(), Some("San Diego?"));
+        lines[0] = "Rewind Conversation".into();
+        assert!(picked(AgentKind::Antigravity, &lines).is_none());
+    }
+
+    #[test]
+    fn claude_never_accepts_a_code_restore() {
+        let mut lines = ["Confirm you want to restore the conversation to the point before you sent this message:",
+            "  │ San Diego?", "  ❯ 1. Restore code and conversation", "    2. Restore conversation", "    3. Never mind"].map(str::to_owned);
+        assert_eq!(claude_choice(&lines, "San Diego?"), Some(1));
+        assert_eq!(claude_choice(&lines, "Another park?"), None);
+        lines[3] = "  2. Restore code".into();
+        assert_eq!(claude_choice(&lines, "San Diego?"), None);
+        lines[2] = "  ❯ 1. Restore conversation".into();
+        assert_eq!(claude_choice(&lines, "San Diego?"), Some(0));
+    }
+
+    #[test]
+    fn picker_checks_highlight_and_nonempty_labels() {
+        let lines = ["Rewind", "Restore the code and/or conversation to the point before…",
+            "  ❯ San Diego sunsets…", "    (current)", "  Enter to continue · Esc to cancel"].map(str::to_owned);
+        let selected = picked(AgentKind::Claude, &lines).unwrap();
+        assert!(label_matches(&selected, "San Diego sunsets near the beach"));
+        assert!(!label_matches(&selected, "San Diego parks"));
+        assert!(!label_matches("…", "San Diego?"));
+    }
+}

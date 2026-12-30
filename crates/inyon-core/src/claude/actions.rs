@@ -2636,7 +2636,10 @@ async fn fork_claude_rewind(host: &Host, session: &str, selected: &super::branch
     Ok(id.unwrap())
 }
 
-#[derive(Deserialize)]
+mod rewind;
+pub use rewind::rewind_message;
+
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForkPoint {
     agent: AgentKind,
@@ -2645,6 +2648,9 @@ pub struct ForkPoint {
     ts: String,
     #[serde(default)]
     after_reply: bool,
+    // Kept out of command lines and the read-only history helper.
+    #[serde(default)]
+    edit: Option<String>,
     // Additional (message id, timestamp) pairs for read-only viewport checks.
     #[serde(default)]
     also: Vec<(String, String)>,
@@ -2666,12 +2672,54 @@ fn fork_script(kind: AgentKind) -> String {
 
 /// Resolve the point against the live pane, then fork via the agent's own API.
 /// No prompt text, working directory, executable or transcript path comes from the browser.
-pub async fn fork_before(host_id: &str, pane_id: &str, point: ForkPoint) -> HubResult<Value> {
-    message_fork(host_id, pane_id, point, false).await
+pub async fn fork_before(host_id: &str, pane_id: &str, mut point: ForkPoint) -> HubResult<Value> {
+    let edit = point.edit.take();
+    if edit.as_ref().is_some_and(|text| point.after_reply || text.is_blank()) {
+        return Err(http(400, "Edit requires a nonempty user message."));
+    }
+    let kind = point.agent;
+    let source = point.session_id.clone();
+    let start = now_ms();
+    let mut result = message_fork(host_id, pane_id, point, false).await?;
+    let launched = now_ms();
+    if let Some(text) = edit {
+        let target = result["pane"].as_str().unwrap().to_owned();
+        let child = result["sessionId"].as_str().map(str::to_owned);
+        let send = async {
+            // A new Claude/AGY conversation can acquire its first ID on send.
+            let ready = super::transition::refresh(host_id, &target, super::transition::RefreshOptions {
+                agent: Some(kind), session: child.clone(), fresh_fork: true, allow_prompt: true, ..Default::default()
+            }).await?;
+            let live = registry().pane_agent(host_id, &target);
+            if !live.is_some_and(|a| a.kind == kind && a.session_id.as_deref() != Some(source.as_str())
+                && child.as_ref().is_none_or(|s| a.session_id.as_ref() == Some(s)))
+                || ready.screen.working || ready.screen.prompt.is_some() || ready.screen.dialog.is_some()
+                || ready.screen.input_visible != Some(true) || nonempty(&ready.screen.draft) {
+                return Err(http(409, "Check the new terminal before sending the edited message."));
+            }
+            send_message(host_id, &target, &text, true, None, false, false).await
+        }.await;
+        // Once created, always return the new pane. Neither a failed send nor a
+        // refresh retry may fork twice or fall back to sending in the source.
+        if let Err(e) = send { result["sendError"] = json!(e.to_string()); }
+    }
+    crate::platform::console::log(&format!("[message-fork] {host_id} {pane_id} launch={} edit={}", launched - start, now_ms() - launched));
+    Ok(result)
 }
 
 pub async fn check_fork(host_id: &str, pane_id: &str, point: ForkPoint) -> HubResult<Value> {
-    message_fork(host_id, pane_id, point, true).await
+    let mut result = message_fork(host_id, pane_id, point.clone(), true).await?;
+    let mut keys = vec![(point.message.as_str(), point.ts.as_str())];
+    keys.extend(point.also.iter().map(|(id, ts)| (id.as_str(), ts.as_str())));
+    let valid = watchers().peek(host_id, pane_id)
+        .map(|w| w.rewind_candidates(&point.session_id, &keys)).unwrap_or_else(|| vec![false; keys.len()]);
+    if !valid[0] { result["canRewind"] = json!(false); }
+    if let Some(flags) = result.get_mut("rewindable").and_then(Value::as_array_mut) {
+        for (flag, ok) in flags.iter_mut().zip(valid) {
+            if !ok { *flag = json!(false); }
+        }
+    }
+    Ok(result)
 }
 
 async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only: bool) -> HubResult<Value> {
@@ -2698,7 +2746,15 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     let pid = proc.as_ref().map(|p| p.pid);
     let cwd = proc.as_ref().and_then(|p| p.cwd.clone()).unwrap_or_else(|| found.pane.cwd.clone());
     let name = format!("{}_fork", found.session.name);
-    let bin = if check_only { String::new() } else { active_bin(&host, kind, pid).await? };
+    // Independent reads used only to launch the child. Overlap the SSH round trips.
+    let (bin, tokens, proxy) = if check_only {
+        (String::new(), None, String::new())
+    } else if let Some(pid) = pid {
+        let (bin, tokens, proxy) = futures_util::future::join3(
+            active_bin(&host, kind, Some(pid)), argv(&host, pid), fork_proxy_environment(&host, pid)
+        ).await;
+        (bin?, tokens, proxy)
+    } else { (active_bin(&host, kind, None).await?, None, String::new()) };
     let binary = if let Some(exe) = bin.strip_prefix("& '").and_then(|s| s.strip_suffix('\'')) {
         exe.replace("''", "'")
     } else {
@@ -2735,7 +2791,7 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     };
     let mut cmd = match &proc {
         Some(p) => {
-            let tokens = argv(&host, p.pid).await.unwrap_or_else(|| {
+            let tokens = tokens.unwrap_or_else(|| {
                 crate::js::re::split_plain(p.args.jtrim(), re!(r"\s+")).into_iter().map(str::to_owned).collect()
             });
             resume_command_argv_omitting(kind, child, &tokens, &["--last", "--all", "--resume", "-r", "--resume-session-at", "--remote"])
@@ -2748,10 +2804,6 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
             cmd.push_str(&format!(" --model {}", shq(model)));
         }
     }
-    let proxy = match pid {
-        Some(pid) => fork_proxy_environment(&host, pid).await,
-        None => String::new(),
-    };
     let line = fork_launch_line(&cmd, &bin, &proxy);
     let target = launch(host_id, &LaunchOpts { name: Some(name), cwd: Some(cwd), ..Default::default() }).await?;
     if target == pane_id || !re!(r"^%[0-9]+(\.[0-9]+)?$").is_match(&target) {
@@ -2759,7 +2811,7 @@ async fn message_fork(host_id: &str, pane_id: &str, point: ForkPoint, check_only
     }
     shell_ready(&host, &target, 8000).await?;
     type_into(&host, &target, &line, true).await?;
-    registry().refresh(host_id, 1500);
+    registry().refresh(host_id, 100);
     Ok(json!({"pane":target, "sessionId":child}))
 }
 

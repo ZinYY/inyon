@@ -48,6 +48,16 @@ interface Attachment {
 const DRAFTS = new Map<string, string>()
 /** per pane, the draft both sides last agreed on when the composer went away (the terminal view, another chat) */
 const SYNCED = new Map<string, string>()
+const rewindListeners = new Map<string, (text: string, mirrored: string) => void>()
+
+// Native rewind already restored the terminal. Use the saved input even when
+// the terminal shows only a folded paste, without echoing it back to the CLI.
+export function restoreRewindDraft(key: string, text: string) {
+  const mirrored = useStore.getState().chats[key]?.draft?.text ?? ''
+  DRAFTS.set(key, text)
+  SYNCED.set(key, mirrored)
+  rewindListeners.get(key)?.(text, mirrored)
+}
 
 /** Local unsent draft. Never paste the selected prompt into a terminal or send it as a command. */
 export function seedForkDraft(key: string, text: string) {
@@ -206,6 +216,18 @@ export function Composer({
       }),
     [host, pane],
   )
+  useEffect(() => {
+    const restore = (value: string, mirrored: string) => {
+      clearTimeout(pushTimer.current)
+      pending.current = undefined
+      synced.current = mirrored
+      setTextState(value)
+      setSendMode('steer')
+      setOrigin('terminal')
+    }
+    rewindListeners.set(key, restore)
+    return () => { if (rewindListeners.get(key) === restore) rewindListeners.delete(key) }
+  }, [key])
   // a draft from the terminal (or another device): adopt it unless you're mid-edit with other text
   useEffect(() => {
     if (!serverDraft) return

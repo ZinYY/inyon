@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
-  Clock3, GitFork,
+  Clock3, GitFork, Pencil,
   AlertTriangle, Check, ChevronRight, CircleAlert, CornerDownLeft, File as FileIcon, Image as ImageIcon, Info, Layers, Lightbulb,
   Code as CodeIcon, Loader2, MonitorX, RadioTower, RotateCcw, SquareTerminal, Target, CircleCheck, CircleX, X,
 } from 'lucide-react'
@@ -14,19 +14,19 @@ import { AgentSpinner } from '../ui/status.tsx'
 import { AntigravityMark, CodexMark, TileMark } from '../ui/AgentMarks.tsx'
 import { CopyButton, Markdown } from './Markdown.tsx'
 import type { ForkCheck } from '../../lib/api.ts'
-import type { MenuItem } from '../ui/primitives.tsx'
+import { Button, type MenuItem } from '../ui/primitives.tsx'
 import { contextMenu, copyItem, ContextMenuPopup } from '../ui/ContextMenu.tsx'
 import { Fold, useFold } from '../ui/Fold.tsx'
 import { SpecialTool, ToolGroup, TurnSettled, useArrived } from './Tools.tsx'
-import { ForkButton, type ForkButtonActions } from './ForkButton.tsx'
+import { ForkButton, ActionIcon, type ForkButtonActions } from './ForkButton.tsx'
 import { ChatAgent, ChatHost } from './agent.ts'
 import { linkedPages, usePages } from '../../lib/pages.ts'
 import { PageRows } from '../pages/shared.tsx'
 import { AgentLogo } from '../../lib/skin.tsx'
 
 export { ChatAgent }
-/** Rewinds the conversation to just before a message, when the agent can (Codex). */
-export const ChatRewind = createContext<((text: string) => void) | undefined>(undefined)
+/** Rewinds the conversation to just before a message, when the agent is idle. */
+export const ChatRewind = createContext<((item: UserItem) => void) | undefined>(undefined)
 
 export const ChatFork = createContext<{
   check: (item: UserItem) => Promise<ForkCheck>
@@ -35,7 +35,8 @@ export const ChatFork = createContext<{
 
 // Mount only for the open menu. A late result cannot enable a different prompt,
 // even if both messages have identical text or the same step index after rewind.
-function MessageActions({ item, desktop, close }: {
+function MessageActions({ item, desktop, close, showFork, edit }: {
+  showFork?: boolean; edit: () => void
   item: UserItem; desktop: { x: number; y: number }; close: () => void
 }) {
   const fork = useContext(ChatFork)
@@ -52,13 +53,26 @@ function MessageActions({ item, desktop, close }: {
   }, [fork, item.uuid, item.ts])
   const result = checked && checked.owner === fork ? checked.result : undefined
   const items: MenuItem[] = [copyItem('copy', 'Copy', item.text, 'Message')]
+  if (showFork) items.push({
+    key: 'edit', label: fork && !result ? 'Checking edit…' : result?.canFork ? 'Edit' : 'Cannot edit',
+    disabled: !result?.canFork,
+    icon: fork && !result ? <Loader2 className="size-4 animate-spin" /> : <ActionIcon icon={Pencil} disabled={!result?.canFork} />,
+    onSelect: () => { if (result?.canFork) edit() },
+  })
   if (fork) items.push({
     key: 'fork', label: !result ? 'Checking fork…' : result.canFork ? 'Fork' : 'Cannot fork',
     hint: result?.reason, disabled: !result?.canFork,
-    icon: !result ? <Loader2 className="size-4 animate-spin" /> : <GitFork className="size-4" />,
+    icon: !result ? <Loader2 className="size-4 animate-spin" /> : <ActionIcon icon={GitFork} disabled={!result.canFork} />,
     onSelect: () => { if (result?.canFork) fork.run(item) },
   })
-  if (rewind) items.push({ key: 'rewind', label: 'Rewind to here…', icon: <RotateCcw className="size-4" />, onSelect: () => rewind(item.text) })
+  const canRewind = !!rewind && result?.canRewind === true
+  const checkingRewind = !!rewind && !!fork && !result
+  if (showFork) items.push({
+    key: 'rewind', label: checkingRewind ? 'Checking rewind…' : canRewind ? 'Rewind' : 'Cannot rewind',
+    disabled: !canRewind,
+    icon: checkingRewind ? <Loader2 className="size-4 animate-spin" /> : <ActionIcon icon={RotateCcw} disabled={!canRewind} />,
+    onSelect: () => { if (canRewind) rewind(item) },
+  })
   return <ContextMenuPopup open={{ ...desktop, items }} onClose={close} />
 }
 
@@ -67,6 +81,30 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
   const rewind = useContext(ChatRewind)
   const [desktop, setDesktop] = useState<{ x: number; y: number }>()
   const touch = useRef(false)
+  const [editor, setEditor] = useState<{ uuid: string; ts: string; value: string; sending?: boolean }>()
+  const edit = () => setEditor({ uuid: item.uuid, ts: item.ts, value: item.text })
+  if (editor && editor.uuid === item.uuid && editor.ts === item.ts) {
+    const submit = async () => {
+      if (!buttonActions || editor.sending || !editor.value.trim()) return
+      setEditor({ ...editor, sending: true })
+      const done = await buttonActions.run(item, editor.value)
+      setEditor(done ? undefined : editor)
+    }
+    return (
+      <div className="ml-auto flex w-full max-w-3xl flex-col items-end gap-2">
+        <textarea autoFocus aria-label="Edit message" value={editor.value} disabled={editor.sending}
+          rows={Math.min(12, Math.max(3, editor.value.split('\n').length + Math.floor(editor.value.length / 64)))}
+          className="w-full resize-y rounded-2xl border border-line-strong bg-bubble px-4 py-3 text-[16px] leading-relaxed text-fg focus:outline-accent sm:text-[15px]"
+          onChange={e => setEditor({ ...editor, value: e.target.value })}
+          onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing && !editor.sending) setEditor(undefined) }} />
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <span className="text-xs text-fg-3">Sends in a new fork</span>
+          <Button size="sm" disabled={editor.sending} onClick={() => setEditor(undefined)}>Cancel</Button>
+          <Button size="sm" variant="primary" loading={editor.sending} disabled={!buttonActions || !editor.value.trim()} onClick={submit}>Submit</Button>
+        </div>
+      </div>
+    )
+  }
   if (item.shell) {
     return (
       <div className="flex justify-end">
@@ -105,25 +143,14 @@ export const UserMessage = memo(function UserMessage({ row, showFork, buttonActi
         <MessageText text={item.text} />
       </div>
       {desktop && (
-        <MessageActions key={JSON.stringify([item.uuid, item.ts])} item={item} desktop={desktop} close={() => setDesktop(undefined)} />
+        <MessageActions key={JSON.stringify([item.uuid, item.ts])} item={item} edit={edit} showFork={showFork} desktop={desktop} close={() => setDesktop(undefined)} />
       )}
       <div className="mt-1 flex min-h-6 max-w-full flex-wrap items-center justify-end gap-x-1 px-1 text-[12px] text-fg-3">
         {item.queued && <span className="mr-1">Sent while the agent was working ·</span>}
         <div className="flex items-center gap-1 whitespace-nowrap">
           <span>{messageTime(item.ts)}</span>
-          {showFork && <ForkButton key={JSON.stringify([item.uuid, item.ts])} point={item} actions={buttonActions} />}
+          {showFork && <ForkButton key={JSON.stringify([item.uuid, item.ts])} point={item} actions={buttonActions} rewind={rewind} edit={edit} />}
           <CopyButton text={item.text} />
-          {rewind && (
-            <button
-              type="button"
-              title="Rewind to here"
-              aria-label="Rewind to here"
-              onClick={() => rewind(item.text)}
-              className="grid size-6 place-items-center rounded-md hover:bg-elev hover:text-fg"
-            >
-              <RotateCcw className="size-3.5" />
-            </button>
-          )}
         </div>
       </div>
     </div>

@@ -21,6 +21,10 @@ pub struct RefreshOptions {
     #[serde(default)] pub allow_prompt: bool,
     /// Reconnect: validate the current reader without discarding its history/cache.
     #[serde(default)] pub read_only: bool,
+    /// New pane, with no prior reader to invalidate.
+    #[serde(default)] pub fresh_fork: bool,
+    /// Message rewind already verified the native picker and restored input.
+    #[serde(default)] pub rewound: bool,
 }
 
 #[derive(Serialize)]
@@ -46,6 +50,7 @@ fn already_refreshing(before: Option<&str>, current: Option<&str>, reading: bool
 pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResult<RefreshedConversation> {
     let deadline = now_ms() + 90_000;
     let mut stable = 0;
+    let fast = options.fresh_fork || options.rewound;
     let mut previous = None;
     let mut reloaded = false;
     while now_ms() < deadline {
@@ -100,11 +105,11 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         if matches && (stopped || screen_ready(&screen, &options)) {
             stable = if previous == identity { stable + 1 } else { 1 };
             previous = identity.clone();
-            if stable >= 3 {
+            if stable >= (if fast { 2 } else { 3 }) {
                 let prompt = screen.prompt.is_some() || screen.dialog.is_some();
                 let switched_reader = agent.is_some_and(|a| already_refreshing(options.different_from.as_deref(), a.session_id.as_deref(),
                     a.transcript_path.as_deref().is_some_and(|path| w.reading_transcript(path))));
-                if !options.read_only && !reloaded && !prompt && !switched_reader && agent.and_then(|a| a.transcript_path.as_deref()).is_some_and(|s| !s.is_empty()) {
+                if !options.read_only && !options.fresh_fork && !reloaded && !prompt && !switched_reader && agent.and_then(|a| a.transcript_path.as_deref()).is_some_and(|s| !s.is_empty()) {
                     watchers().reload(host, pane)?;
                     reloaded = true;
                 }
@@ -124,7 +129,8 @@ pub async fn refresh(host: &str, pane: &str, options: RefreshOptions) -> HubResu
         }
         // A slow remote read already spaces consecutive observations. Count it
         // toward the polling interval instead of paying another full delay.
-        sleep(500u64.saturating_sub(now_ms().saturating_sub(cycle))).await;
+        let interval = if fast && matches { 140u64 } else { 500u64 };
+        sleep(interval.saturating_sub(now_ms().saturating_sub(cycle))).await;
     }
     Err(http(409, "The conversation has not finished changing. Refresh its status or check the terminal before continuing."))
 }

@@ -49,7 +49,8 @@ try {
       await ctx.route('**/api/session', (r) => r.fulfill({ json: { authed: true } }))
       let mutations = 0
       await ctx.route('**/fork-before', (r) => { mutations++; return r.abort() })
-      await ctx.route('**/fork-before/check', (r) => r.fulfill({ json: { canFork: true, available: [true, true, true] } }))
+      await ctx.route('**/rewind', (r) => { mutations++; return r.abort() })
+      await ctx.route('**/fork-before/check', (r) => r.fulfill({ json: { canFork: true, canRewind: true, rewindable: [true, true, true], available: [true, true, true] } }))
       await ctx.routeWebSocket(/\/ws(\?|$)/, (ws) =>
         ws.onMessage((m) => {
           const msg = JSON.parse(String(m))
@@ -87,7 +88,7 @@ try {
       if (await toolbar.isVisible()) problems.push(`${width}px ${scheme}: single tap opened actions`)
       await activate(prompt)
       if (await toolbar.isVisible() || await page.getByRole('menu').isVisible()) problems.push(`${width}px ${scheme}: double tap opened actions`)
-      for (const label of ['Fork before this message', 'Fork after this reply']) {
+      for (const label of ['Fork before this message', 'Fork after this reply', 'Rewind to here']) {
         await activate(page.getByRole('button', { name: label, exact: true }).last())
         const dialog = page.getByRole('dialog')
         await dialog.getByText(label+'?', { exact: true }).waitFor({ timeout: 3000 })
@@ -100,9 +101,12 @@ try {
       }
       await prompt.click({ button: 'right' })
       await page.getByRole('menuitem', { name: 'Fork' }).waitFor({ timeout: 3000 })
-      await page.keyboard.press('Escape')
+      await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+      await page.getByRole('textbox', { name: 'Edit message' }).fill('Where to see the San Diego sunset?')
+      await activate(page.getByRole('button', { name: 'Cancel', exact: true }))
+      await prompt.waitFor({ timeout: 3000 })
       if (mutations) problems.push(`${width}px ${scheme}: cancellation attempted a fork`)
-      checks += 6
+      checks += 8
       for (const [name, text] of Object.entries(typed)) {
         await box.fill(text)
         await page.waitForTimeout(100)
